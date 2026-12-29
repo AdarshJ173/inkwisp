@@ -811,11 +811,67 @@ export default class QaShotExtension extends Extension {
             )
         return out_path
 
+    def set_monitor_scale(self, scale: float, layout_mode: int = 1) -> dict:
+        """Apply monitor scale strictly on the isolated headless GNOME Shell session."""
+        bus_addr = self.env.get("DBUS_SESSION_BUS_ADDRESS", "")
+        if not self.wayland_display or str(self.root) not in bus_addr:
+            raise RuntimeError("Isolated headless GNOME Shell is not running")
+        bus = self._session_bus()
+        obj = bus.get_object(
+            "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig"
+        )
+        iface = dbus.Interface(obj, "org.gnome.Mutter.DisplayConfig")
+        serial, monitors, _logical, _props = iface.GetCurrentState()
+        conn = monitors[0][0][0]
+        cur_modes = [md for md in monitors[0][1] if md[6].get("is-current")]
+        mode_id = cur_modes[0][0]
+        phys_w, phys_h = int(cur_modes[0][1]), int(cur_modes[0][2])
+        iface.ApplyMonitorsConfig(
+            dbus.UInt32(serial),
+            dbus.UInt32(1),
+            [
+                (
+                    dbus.Int32(0),
+                    dbus.Int32(0),
+                    dbus.Double(float(scale)),
+                    dbus.UInt32(0),
+                    dbus.Boolean(True),
+                    [
+                        (
+                            dbus.String(conn),
+                            dbus.String(mode_id),
+                            dbus.Dictionary({}, signature="sv"),
+                        )
+                    ],
+                )
+            ],
+            dbus.Dictionary({"layout-mode": dbus.UInt32(layout_mode)}, signature="sv"),
+        )
+        time.sleep(0.5)
+        _s2, _m2, logical2, props2 = iface.GetCurrentState()
+        applied = [
+            {
+                "x": int(lm[0]),
+                "y": int(lm[1]),
+                "scale": float(lm[2]),
+                "primary": bool(lm[4]),
+            }
+            for lm in logical2
+        ]
+        return {
+            "physical_width": phys_w,
+            "physical_height": phys_h,
+            "layout_mode": int(props2.get("layout-mode", layout_mode)),
+            "logical_monitors": applied,
+        }
+
     def launch_dummy_target(
         self,
         mode: str = "editable",
         app_id: Optional[str] = None,
         title: Optional[str] = None,
+        maximize: bool = False,
+        dark: bool = False,
     ) -> DummyWindowHandle:
         script = Path(__file__).resolve().parent / "dummy_target.py"
         idx = len(self._windows)
@@ -826,6 +882,10 @@ export default class QaShotExtension extends Extension {
             cmd += ["--app-id", app_id]
         if title:
             cmd += ["--title", title]
+        if maximize:
+            cmd.append("--maximize")
+        if dark:
+            cmd.append("--dark")
         proc = self._spawn(cmd, log_name)
         handle = DummyWindowHandle(
             mode=mode,

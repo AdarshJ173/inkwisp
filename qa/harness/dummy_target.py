@@ -36,11 +36,21 @@ DEFAULT_APP_IDS = {
 
 
 class DummyTargetApp(Gtk.Application):
-    def __init__(self, mode: str, state_file: Path, app_id: str, title: str):
+    def __init__(
+        self,
+        mode: str,
+        state_file: Path,
+        app_id: str,
+        title: str,
+        maximize: bool = False,
+        dark: bool = False,
+    ):
         super().__init__(application_id=app_id)
         self.mode = mode
         self.state_file = state_file
         self.window_title = title
+        self.maximize = maximize
+        self.dark = dark
         self.key_events: list[dict] = []
         self.text_value = ""
         self.focused = False
@@ -139,8 +149,24 @@ class DummyTargetApp(Gtk.Application):
         self._write_state()
 
     def do_activate(self):
+        if self.dark:
+            settings = Gtk.Settings.get_default()
+            if settings is not None:
+                settings.set_property("gtk-application-prefer-dark-theme", True)
+            css = Gtk.CssProvider()
+            css.load_from_string(
+                "window, textview, textview text { background-color: #121216; color: #e8e8ee; border: none; box-shadow: none; outline: none; }"
+            )
+            Gtk.StyleContext.add_provider_for_display(
+                Gdk.Display.get_default(),
+                css,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            )
+
         win = Gtk.ApplicationWindow(application=self, title=self.window_title)
         win.set_default_size(560, 240)
+        if self.maximize:
+            win.maximize()
         self.win = win
 
         def on_active_changed(_w, _pspec):
@@ -204,6 +230,8 @@ def main() -> int:
     parser.add_argument("--state-file", required=True)
     parser.add_argument("--app-id", default=None)
     parser.add_argument("--title", default=None)
+    parser.add_argument("--maximize", action="store_true")
+    parser.add_argument("--dark", action="store_true")
     args = parser.parse_args()
 
     app_id = args.app_id or DEFAULT_APP_IDS[args.mode]
@@ -211,7 +239,14 @@ def main() -> int:
     state_file = Path(args.state_file)
     state_file.parent.mkdir(parents=True, exist_ok=True)
 
-    app = DummyTargetApp(args.mode, state_file, app_id, title)
+    app = DummyTargetApp(
+        args.mode,
+        state_file,
+        app_id,
+        title,
+        maximize=args.maximize,
+        dark=args.dark,
+    )
 
     def _handle_sig(_signum, _frame):
         app.quit()

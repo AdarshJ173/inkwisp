@@ -107,6 +107,34 @@ Both screenshots below were captured strictly inside the ephemeral headless GNOM
 - **Active listening dock + live FFT waveform + active GNOME mic indicator**: `qa/results/isolated_dock_listening.png`
 - **Post-release pasted sentence (`Concord returned to its place amidst the tents.`) + green confirmation dock + mic indicator cleared**: `qa/results/isolated_dock_pasted.png`
 
+## Isolated 2880x1800 @ 2.0x Dark-Mode Regression (Hidden Idle, >12s Hold, `last_session`, Error Cues)
+
+Validated after compact dock & runtime updates (`7a88386` dock extension, `130e342` + `b36550c` `target/release/inkwisp`) via `python3 qa/test_hidpi_dark_and_last_session.py` (`11/11` checks, `passed: true`, `44.78 s` total runtime). Recorded raw evidence: `qa/results/hidpi_2x_dark_last_session.json` and `qa/results/isolated_2x_dark_proof_strip.png`.
+
+### Configuration & Method
+
+- **Isolated compositor**: Headless GNOME Shell 51.2 configured via Mutter `DisplayConfig` to physical `2880x1800@60Hz`, `layout-mode=1`, `scale=2.0` (logical `1440x900`), `org.gnome.desktop.interface color-scheme='prefer-dark'`, and a maximized dark (`#121216`) GTK4 editable window. Zero host desktop interaction, zero physical mic/input access.
+- **Simulated input**: Isolated evdev ASUS Copilot sequence (`125,42,193` press, 26 periodic `KEY_F23` auto-repeats during hold, `193,42,125` release). Separated strictly from physical hardware verification.
+- **Engine & public fixtures**: Native RTX Vulkan Q4_K_M (`--device vulkan:dgpu --quantization q4_k_m`, `en`, `clean`) with CC BY 4.0 [LibriSpeech `test-clean` (`OpenSLR 12`)](https://www.openslr.org/12) `ls_clean_00.wav` (`3.505 s`), `edge_low_noise_3p0s.wav` (`3.00 s`), and `edge_silence_1p5s.wav` (`1.50 s`).
+
+### Verified Checks (11/11 PASS)
+
+| Check | Observed Result |
+| --- | --- |
+| Hidden-at-idle default (`idle-visibility = 'hidden'`) | `paint_container`, `hit_target` (`0x0`), `rec_led`, and `error_pill` all `visible: false`; strictly `0` visible dock pixels (`distinct_from_dark_window_pixels: 0`, `bright_pixels_luma_ge_40: 0`, `max_luma: 18`) over maximized `#121216` dark window (`qa/results/isolated_2x_dark_idle.png`). |
+| High-Z stacking above `top_window_group` | `window_group_idx: 0`, `top_window_group_idx: 13`, Inkwisp actors at `ui_index: 29..32` (`addTopChrome`). |
+| Continuous `12.76 s` simulated Copilot hold w/ `~5.4 s` midway pauses & 26 repeats | `0` premature non-`listening` events; active `inkwisp-capture` and visible compact `320x76` dock + red LED (`red_accent_pixels: 112..113`) verified at `1.02 s` (speech), `4.02 s` (silence pause), `8.00 s` (low-noise pause), and `12.02 s` (speech again). |
+| Release-only paste & post-paste retract to hidden idle | Pasted (`95` chars, exact clipboard match) only on release (`10382.41 ms` 5 ms-polled paste / `10394.32 ms` clipboard verified-by upper bound on cold first Vulkan run of `12.74 s` utterance); green check (`green_accent_pixels: 408`); `last_session: {"session_id": 1, "outcome": "pasted", "recording_ms": 12742}`; retracted cleanly back to hidden idle (`visible: false`, `0x0`) in `664.9 ms`. |
+| Ambient low noise (`edge_low_noise_3p0s.wav`) -> `no_speech_recognized` | Emitted `state: "error", detail: "no_speech_recognized"`, rendered compact crimson error dock + `No speech recognized` pill (`qa/results/isolated_2x_dark_no_speech.png`), `0` text pasted, clipboard sentinel untouched, `last_session: {"session_id": 2, "outcome": "no_speech_recognized", "recording_ms": 3130}`. |
+| Digital silence (`edge_silence_1p5s.wav`) -> `microphone_silent` | Emitted `state: "error", detail: "microphone_silent"`, `0` text pasted, clipboard sentinel untouched, `last_session: {"session_id": 3, "outcome": "microphone_silent", "recording_ms": 1626}`. |
+| Non-dock diagnostic subscriber (`spectrum_bins: 0`, `b36550c`) | Received `13` `state` events with strictly `0` `audio` events and `0` `deliver` events. |
+| Hygiene & isolation | Clean `inkwisp shutdown` (`rc: 0`), `0` transcript leaks in logs, `0` temp audio files, `0` extension errors, host `dconf` untouched. |
+
+### Isolated 2x Dark Visual Proof
+
+- **Compact 6-panel bottom-center proof strip (1:1 raw crops)**: `qa/results/isolated_2x_dark_proof_strip.png`
+- **Raw isolated full frames (`2880x1800`)**: `qa/results/isolated_2x_dark_idle.png`, `isolated_2x_dark_hold_01s.png`, `isolated_2x_dark_hold_04s.png`, `isolated_2x_dark_hold_08s.png`, `isolated_2x_dark_hold_12s.png`, `isolated_2x_dark_pasted.png`, and `isolated_2x_dark_no_speech.png`.
+
 ## Companion Isolated Verification Suites (Already Passed)
 
 1. **`qa/test_runtime_daemon_e2e.py` — 14/14 PASS** (real `target/release/inkwisp` + `inkwisp-engine` ONNX CPU INT8 + fake PipeWire mic + isolated GNOME 51 clipboard): verified `0o700`/`0o600` socket, offline `transcribe-file` exact match, dock-absent `wl-copy` fallback, `cancel` clipboard preservation, `edge_silence_1p5s.wav` clean no-op, `idle_unload_s=3` worker unload (`engine_ready: true -> false`, `engine_rss_kb: null`) and transparent reload, graceful `shutdown`, broken-engine recovery, zero log leaks, zero temp audio files, host `dconf` untouched.

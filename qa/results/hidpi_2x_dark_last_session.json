@@ -1,0 +1,574 @@
+{
+  "mode": "isolated_2x_dark_hidden_idle_long_hold_and_last_session",
+  "environment": "isolated_headless_gnome_shell_51_2880x1800_2x_prefer_dark",
+  "input_kind": "simulated_evdev_remote_desktop_125_42_193",
+  "physical_hardware_verified": false,
+  "binary": "target/release/inkwisp",
+  "extension_uuid": "inkwisp-dock@inkwisp.app",
+  "engine_config": {
+    "backend": "native",
+    "worker_name": "inkwisp-native-engine",
+    "device": "vulkan:dgpu",
+    "quantization": "q4_k_m",
+    "language": "en",
+    "mode": "clean"
+  },
+  "fixtures": {
+    "speech_wav": "ls_clean_00.wav",
+    "speech_duration_s": 3.505,
+    "low_noise_wav": "edge_low_noise_3p0s.wav",
+    "low_noise_duration_s": 3.0,
+    "silence_wav": "edge_silence_1p5s.wav",
+    "silence_duration_s": 1.5,
+    "license": "CC BY 4.0 (LibriSpeech test-clean / OpenSLR 12)"
+  },
+  "screenshots": {
+    "idle_2x_dark": "qa/results/isolated_2x_dark_idle.png",
+    "hold_01s_2x_dark": "qa/results/isolated_2x_dark_hold_01s.png",
+    "hold_04s_2x_dark": "qa/results/isolated_2x_dark_hold_04s.png",
+    "hold_08s_2x_dark": "qa/results/isolated_2x_dark_hold_08s.png",
+    "hold_12s_2x_dark": "qa/results/isolated_2x_dark_hold_12s.png",
+    "pasted_2x_dark": "qa/results/isolated_2x_dark_pasted.png",
+    "no_speech_2x_dark": "qa/results/isolated_2x_dark_no_speech.png"
+  },
+  "timing_methodology": {
+    "t0": "perf_counter immediately after final simulated evdev key release (193, 42, 125)",
+    "paste_observation": "5 ms polling of GTK4 dummy target text buffer state file",
+    "clipboard_observation": "upper bound ('clipboard verified by') measured via wl-paste immediately after editor paste is observed",
+    "checkpoint_pixels": "screenshots captured with wall-clock timestamps during hold; decoded post-release via native GdkPixbuf"
+  },
+  "checks": {
+    "pipewire_zero_hardware": {
+      "pass": true,
+      "sources": [
+        "inkwisp_fake_mic",
+        "inkwisp_mic_feeder.monitor"
+      ]
+    },
+    "hidpi_2880x1800_2x_configured": {
+      "pass": true,
+      "physical_width": 2880,
+      "physical_height": 1800,
+      "layout_mode": 1,
+      "logical_monitors": [
+        {
+          "x": 0,
+          "y": 0,
+          "scale": 2.0,
+          "primary": true
+        }
+      ]
+    },
+    "daemon_ready_initial_no_last_session": {
+      "pass": true,
+      "provider": "Vulkan (NVIDIA GeForce RTX 4050 Laptop GPU)",
+      "device": "vulkan:dgpu",
+      "quantization": "q4_k_m",
+      "cold_start_ms": 3781.13,
+      "initial_last_session": null
+    },
+    "hidpi_2x_dark_idle_hidden_zero_pixels_and_zorder": {
+      "pass": true,
+      "idle_visibility_default": "hidden",
+      "monitor": {
+        "x": 0,
+        "y": 0,
+        "w": 1440,
+        "h": 900,
+        "geometry_scale": 2
+      },
+      "window_group_idx": 0,
+      "top_window_group_idx": 13,
+      "ui_group_total": 39,
+      "above_top_window_group": true,
+      "paint_container": {
+        "ui_index": 29,
+        "style_class": "inkwisp-dock-paint-container",
+        "accessible_name": "",
+        "text": null,
+        "visible": false,
+        "opacity": 255,
+        "x": 560,
+        "y": 824,
+        "w": 320,
+        "h": 76
+      },
+      "hit_target": {
+        "ui_index": 31,
+        "style_class": "inkwisp-dock-hit-target",
+        "accessible_name": "Inkwisp Dock \u2014 Idle. Activate to start speech dictation.",
+        "text": null,
+        "visible": false,
+        "opacity": 255,
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      },
+      "rec_led": {
+        "ui_index": 30,
+        "style_class": "inkwisp-dock-rec-led",
+        "accessible_name": "",
+        "text": null,
+        "visible": false,
+        "opacity": 255,
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "error_pill": {
+        "ui_index": 32,
+        "style_class": "inkwisp-dock-error-pill",
+        "accessible_name": "",
+        "text": "",
+        "visible": false,
+        "opacity": 255,
+        "x": 0,
+        "y": 0,
+        "w": 23,
+        "h": 31
+      },
+      "idle_bottom_center_pixels": {
+        "png_size": [
+          2880,
+          1800
+        ],
+        "crop": [
+          1008,
+          1620,
+          1872,
+          1800
+        ],
+        "total_pixels": 155520,
+        "distinct_from_dark_window_pixels": 0,
+        "bright_pixels_luma_ge_40": 0,
+        "red_accent_pixels": 0,
+        "green_accent_pixels": 0,
+        "max_luma": 18
+      }
+    },
+    "copilot_long_hold_12s_with_pauses_2x_dark_and_last_session": {
+      "pass": true,
+      "hold_duration_s": 12.76,
+      "f23_repeat_injections": 26,
+      "premature_non_listening_events_during_hold": [],
+      "checkpoints": [
+        {
+          "target_s": 1.0,
+          "capture_start_s": 1.02,
+          "capture_end_s": 1.1,
+          "phase": "active_speech_1",
+          "pass": true,
+          "daemon_state": "listening",
+          "mic_streams": [
+            "inkwisp-capture"
+          ],
+          "above_top_window_group": true,
+          "compact_paint_canvas": true,
+          "compact_hit_bounds": true,
+          "led_visible": true,
+          "paint_container": {
+            "ui_index": 29,
+            "style_class": "inkwisp-dock-paint-container",
+            "accessible_name": "",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 560,
+            "y": 824,
+            "w": 320,
+            "h": 76
+          },
+          "hit_target": {
+            "ui_index": 31,
+            "style_class": "inkwisp-dock-hit-target",
+            "accessible_name": "Inkwisp Dock \u2014 Listening. Activate to stop and transcribe; secondary click to cancel.",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 593,
+            "y": 854,
+            "w": 254,
+            "h": 46
+          },
+          "rec_led": {
+            "ui_index": 30,
+            "style_class": "inkwisp-dock-rec-led",
+            "accessible_name": "",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 717,
+            "y": 877,
+            "w": 6,
+            "h": 6
+          },
+          "bottom_center_pixels": {
+            "png_size": [
+              2880,
+              1800
+            ],
+            "crop": [
+              979,
+              1548,
+              1901,
+              1800
+            ],
+            "total_pixels": 232344,
+            "distinct_from_dark_window_pixels": 21329,
+            "bright_pixels_luma_ge_40": 6757,
+            "red_accent_pixels": 113,
+            "green_accent_pixels": 0,
+            "max_luma": 239
+          }
+        },
+        {
+          "target_s": 4.0,
+          "capture_start_s": 4.02,
+          "capture_end_s": 4.1,
+          "phase": "midway_pause_silence",
+          "pass": true,
+          "daemon_state": "listening",
+          "mic_streams": [
+            "inkwisp-capture"
+          ],
+          "above_top_window_group": true,
+          "compact_paint_canvas": true,
+          "compact_hit_bounds": true,
+          "led_visible": true,
+          "paint_container": {
+            "ui_index": 29,
+            "style_class": "inkwisp-dock-paint-container",
+            "accessible_name": "",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 560,
+            "y": 824,
+            "w": 320,
+            "h": 76
+          },
+          "hit_target": {
+            "ui_index": 31,
+            "style_class": "inkwisp-dock-hit-target",
+            "accessible_name": "Inkwisp Dock \u2014 Listening. Activate to stop and transcribe; secondary click to cancel.",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 593,
+            "y": 857,
+            "w": 254,
+            "h": 43
+          },
+          "rec_led": {
+            "ui_index": 30,
+            "style_class": "inkwisp-dock-rec-led",
+            "accessible_name": "",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 717,
+            "y": 879,
+            "w": 6,
+            "h": 6
+          },
+          "bottom_center_pixels": {
+            "png_size": [
+              2880,
+              1800
+            ],
+            "crop": [
+              979,
+              1548,
+              1901,
+              1800
+            ],
+            "total_pixels": 232344,
+            "distinct_from_dark_window_pixels": 19882,
+            "bright_pixels_luma_ge_40": 5110,
+            "red_accent_pixels": 112,
+            "green_accent_pixels": 0,
+            "max_luma": 241
+          }
+        },
+        {
+          "target_s": 8.0,
+          "capture_start_s": 8.0,
+          "capture_end_s": 8.09,
+          "phase": "prolonged_pause_low_noise",
+          "pass": true,
+          "daemon_state": "listening",
+          "mic_streams": [
+            "inkwisp-capture"
+          ],
+          "above_top_window_group": true,
+          "compact_paint_canvas": true,
+          "compact_hit_bounds": true,
+          "led_visible": true,
+          "paint_container": {
+            "ui_index": 29,
+            "style_class": "inkwisp-dock-paint-container",
+            "accessible_name": "",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 560,
+            "y": 824,
+            "w": 320,
+            "h": 76
+          },
+          "hit_target": {
+            "ui_index": 31,
+            "style_class": "inkwisp-dock-hit-target",
+            "accessible_name": "Inkwisp Dock \u2014 Listening. Activate to stop and transcribe; secondary click to cancel.",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 593,
+            "y": 857,
+            "w": 254,
+            "h": 43
+          },
+          "rec_led": {
+            "ui_index": 30,
+            "style_class": "inkwisp-dock-rec-led",
+            "accessible_name": "",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 717,
+            "y": 879,
+            "w": 6,
+            "h": 6
+          },
+          "bottom_center_pixels": {
+            "png_size": [
+              2880,
+              1800
+            ],
+            "crop": [
+              979,
+              1548,
+              1901,
+              1800
+            ],
+            "total_pixels": 232344,
+            "distinct_from_dark_window_pixels": 19731,
+            "bright_pixels_luma_ge_40": 5160,
+            "red_accent_pixels": 112,
+            "green_accent_pixels": 0,
+            "max_luma": 241
+          }
+        },
+        {
+          "target_s": 12.0,
+          "capture_start_s": 12.02,
+          "capture_end_s": 12.12,
+          "phase": "sustained_12s_speech_2",
+          "pass": true,
+          "daemon_state": "listening",
+          "mic_streams": [
+            "inkwisp-capture"
+          ],
+          "above_top_window_group": true,
+          "compact_paint_canvas": true,
+          "compact_hit_bounds": true,
+          "led_visible": true,
+          "paint_container": {
+            "ui_index": 29,
+            "style_class": "inkwisp-dock-paint-container",
+            "accessible_name": "",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 560,
+            "y": 824,
+            "w": 320,
+            "h": 76
+          },
+          "hit_target": {
+            "ui_index": 31,
+            "style_class": "inkwisp-dock-hit-target",
+            "accessible_name": "Inkwisp Dock \u2014 Listening. Activate to stop and transcribe; secondary click to cancel.",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 593,
+            "y": 854,
+            "w": 254,
+            "h": 46
+          },
+          "rec_led": {
+            "ui_index": 30,
+            "style_class": "inkwisp-dock-rec-led",
+            "accessible_name": "",
+            "text": null,
+            "visible": true,
+            "opacity": 255,
+            "x": 717,
+            "y": 878,
+            "w": 6,
+            "h": 6
+          },
+          "bottom_center_pixels": {
+            "png_size": [
+              2880,
+              1800
+            ],
+            "crop": [
+              979,
+              1548,
+              1901,
+              1800
+            ],
+            "total_pixels": 232344,
+            "distinct_from_dark_window_pixels": 21221,
+            "bright_pixels_luma_ge_40": 6978,
+            "red_accent_pixels": 112,
+            "green_accent_pixels": 0,
+            "max_luma": 240
+          }
+        }
+      ],
+      "pasted_bottom_center_pixels": {
+        "png_size": [
+          2880,
+          1800
+        ],
+        "crop": [
+          979,
+          1548,
+          1901,
+          1800
+        ],
+        "total_pixels": 232344,
+        "distinct_from_dark_window_pixels": 13086,
+        "bright_pixels_luma_ge_40": 4473,
+        "red_accent_pixels": 0,
+        "green_accent_pixels": 408,
+        "max_luma": 228
+      },
+      "release_to_paste_ms": 10382.41,
+      "release_to_clipboard_verified_by_ms": 10394.32,
+      "pasted_len": 95,
+      "clipboard_matches": true,
+      "last_session": {
+        "session_id": 1,
+        "outcome": "pasted",
+        "recording_ms": 12742
+      },
+      "retract_to_hidden_ms": 664.9,
+      "post_paste_idle_paint_container": {
+        "ui_index": 30,
+        "style_class": "inkwisp-dock-paint-container",
+        "accessible_name": "",
+        "text": null,
+        "visible": false,
+        "opacity": 255,
+        "x": 560,
+        "y": 824,
+        "w": 320,
+        "h": 76
+      },
+      "post_paste_idle_hit_target": {
+        "ui_index": 32,
+        "style_class": "inkwisp-dock-hit-target",
+        "accessible_name": "Inkwisp Dock \u2014 Idle. Activate to start speech dictation.",
+        "text": null,
+        "visible": false,
+        "opacity": 255,
+        "x": 617,
+        "y": 866,
+        "w": 0,
+        "h": 0
+      },
+      "post_paste_idle_rec_led": {
+        "ui_index": 31,
+        "style_class": "inkwisp-dock-rec-led",
+        "accessible_name": "",
+        "text": null,
+        "visible": false,
+        "opacity": 255,
+        "x": 717,
+        "y": 879,
+        "w": 6,
+        "h": 6
+      },
+      "sessions_completed": 1,
+      "mic_streams_after": []
+    },
+    "no_speech_recognized_low_noise_and_last_session": {
+      "pass": true,
+      "error_state_event": {
+        "state": "error",
+        "detail": "no_speech_recognized",
+        "session_id": 2
+      },
+      "no_speech_bottom_center_pixels": {
+        "png_size": [
+          2880,
+          1800
+        ],
+        "crop": [
+          864,
+          1440,
+          2016,
+          1800
+        ],
+        "total_pixels": 414720,
+        "distinct_from_dark_window_pixels": 24950,
+        "bright_pixels_luma_ge_40": 6340,
+        "red_accent_pixels": 108,
+        "green_accent_pixels": 0,
+        "max_luma": 220
+      },
+      "target_empty": true,
+      "clipboard_untouched": true,
+      "last_session": {
+        "session_id": 2,
+        "outcome": "no_speech_recognized",
+        "recording_ms": 3130
+      },
+      "mic_streams_after": []
+    },
+    "digital_silence_outcome_and_last_session": {
+      "pass": true,
+      "error_state_event": {
+        "state": "error",
+        "detail": "microphone_silent",
+        "session_id": 3
+      },
+      "target_empty": true,
+      "clipboard_untouched": true,
+      "last_session": {
+        "session_id": 3,
+        "outcome": "microphone_silent",
+        "recording_ms": 1626
+      },
+      "mic_streams_after": []
+    },
+    "diagnostic_subscriber_spectrum_bins_zero": {
+      "pass": true,
+      "state_event_count": 13,
+      "audio_event_count": 0,
+      "deliver_event_count": 0
+    },
+    "cli_shutdown": {
+      "pass": true,
+      "cli_rc": 0,
+      "daemon_rc": 0
+    },
+    "privacy_logs_and_zero_temp_audio": {
+      "pass": true,
+      "leaked_tokens": [],
+      "temp_audio_files": [],
+      "extension_error_lines": []
+    },
+    "host_dconf_untouched": {
+      "pass": true
+    }
+  },
+  "passed": true,
+  "total_elapsed_s": 44.78
+}
