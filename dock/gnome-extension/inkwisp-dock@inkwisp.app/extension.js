@@ -494,6 +494,7 @@ export default class InkwispDockExtension extends Extension {
 
         if (button === Clutter.BUTTON_SECONDARY || button === Clutter.BUTTON_MIDDLE) {
             if (this._state.state === 'listening' || this._state.state === 'transcribing') {
+                this._copilotController?.cancel?.('dock_click');
                 this._bridge.sendCancel('user_cancel', 'dock_click');
                 return Clutter.EVENT_STOP;
             }
@@ -513,6 +514,7 @@ export default class InkwispDockExtension extends Extension {
             isTerminal: Boolean(msg.is_terminal),
             engineReady: msg.engine_ready !== undefined ? Boolean(msg.engine_ready) : true,
         });
+        this._copilotController?.syncDockState?.(this._state.state);
         if (changed) {
             this._syncEscapeGuard();
             this._updateAccessibleLabel();
@@ -535,6 +537,7 @@ export default class InkwispDockExtension extends Extension {
                 this._escapeHandlerId = global.stage.connect('captured-event', (_stage, event) => {
                     if (event.type() === Clutter.EventType.KEY_PRESS &&
                         event.get_key_symbol() === Clutter.KEY_Escape) {
+                        this._copilotController?.cancel?.('escape');
                         this._bridge?.sendCancel('user_cancel', 'escape');
                         return Clutter.EVENT_STOP;
                     }

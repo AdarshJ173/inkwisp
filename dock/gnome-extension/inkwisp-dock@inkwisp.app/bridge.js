@@ -98,6 +98,7 @@ export class InkwispBridge {
         this._activeSessionId = 0;
         this._activeState = 'idle';
         this._sessionStartSnapshot = null;
+        this._sessionStartFresh = false;
         this._pendingDeliverySources = new Set();
         this._virtualKeyboard = null;
 
@@ -222,8 +223,10 @@ export class InkwispBridge {
         if (this.isScreenLocked())
             return false;
         const focus = this.captureFocusSnapshot();
-        if (this._activeState === 'idle')
+        if (this._activeState !== 'listening' && this._activeState !== 'transcribing') {
             this._sessionStartSnapshot = focus;
+            this._sessionStartFresh = true;
+        }
         return this.send(buildActionMessage('toggle', focus, { source }));
     }
 
@@ -232,6 +235,7 @@ export class InkwispBridge {
             return false;
         const focus = this.captureFocusSnapshot();
         this._sessionStartSnapshot = focus;
+        this._sessionStartFresh = true;
         return this.send(buildActionMessage('start', focus, { source, mode }));
     }
 
@@ -243,6 +247,7 @@ export class InkwispBridge {
     sendCancel(reason = 'user_cancel', source = 'dock_click') {
         this._clearPendingDeliveries();
         this._sessionStartSnapshot = null;
+        this._sessionStartFresh = false;
         return this.send(buildCancelMessage(this._activeSessionId, reason, source));
     }
 
@@ -347,11 +352,14 @@ export class InkwispBridge {
         if (this._destroyed)
             return;
         const snap = precomputedSnapshot ?? this.captureFocusSnapshot();
-        if (snap.screen_locked) {
+        if (snap.screen_locked || snap.is_sensitive) {
             this._clearPendingDeliveries();
             if (this._activeState === 'listening' || this._activeState === 'transcribing') {
-                this.sendCancel('screen_locked', 'shell_lock');
-                this._onScreenLockActive();
+                const reason = snap.screen_locked ? 'screen_locked' : 'sensitive_focus';
+                const source = snap.screen_locked ? 'shell_lock' : 'sensitive_focus';
+                this.sendCancel(reason, source);
+                if (snap.screen_locked)
+                    this._onScreenLockActive();
             }
         }
         if (this._connected)
@@ -456,6 +464,7 @@ export class InkwispBridge {
         if (wasConnected) {
             this._activeState = 'idle';
             this._sessionStartSnapshot = null;
+            this._sessionStartFresh = false;
             this._onConnectedChanged(false);
         }
 
@@ -539,13 +548,22 @@ export class InkwispBridge {
                 this._activeSessionId = Number(msg.session_id) || 0;
             this._activeState = String(msg.state || 'idle');
 
-            // Ensure we have a start snapshot even when recording was initiated externally (e.g. CLI)
+            // Ensure we have a fresh start snapshot for every new session (including CLI/external starts
+            // or rapid back-to-back dictations before auto-idle completes)
             if (this._activeState === 'listening' &&
                 (prevState !== 'listening' || this._activeSessionId !== prevSession || !this._sessionStartSnapshot)) {
-                if (!this._sessionStartSnapshot)
+                if (!this._sessionStartFresh || !this._sessionStartSnapshot)
                     this._sessionStartSnapshot = this.captureFocusSnapshot();
-            } else if (this._activeState === 'idle' || this._activeState === 'cancelled') {
+                this._sessionStartFresh = false;
+            } else if (
+                this._activeState === 'idle' ||
+                this._activeState === 'cancelled' ||
+                this._activeState === 'pasted' ||
+                this._activeState === 'copied' ||
+                this._activeState === 'error'
+            ) {
                 this._sessionStartSnapshot = null;
+                this._sessionStartFresh = false;
             }
             this._onStateEvent(msg);
         } else if (evt === 'audio') {
