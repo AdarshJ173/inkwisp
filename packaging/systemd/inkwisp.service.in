@@ -1,0 +1,17 @@
+[Unit]
+Description=Inkwisp Local Speech-to-Text Daemon
+PartOf=graphical-session.target
+After=graphical-session-pre.target pipewire.service wireplumber.service
+Wants=pipewire.service
+
+[Service]
+Type=notify
+ExecStart=@INKWISP_BIN@ daemon
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+Environment=HF_HUB_OFFLINE=1@EXTRA_ENV@
+
+[Install]
+WantedBy=graphical-session.target

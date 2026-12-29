@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Inkwisp
+GenericName=Offline Speech-to-Text Settings
+Comment=Configure Inkwisp Copilot key controls, safe paste, and dock preferences
+Exec=gnome-extensions prefs inkwisp-dock@inkwisp.app
+Icon=inkwisp
+Terminal=false
+Categories=Utility;
+Keywords=speech;voice;dictation;stt;transcription;copilot;
+StartupNotify=true
+Actions=Toggle;
+
+[Desktop Action Toggle]
+Name=Toggle Dictation
+Exec=@INKWISP_BIN@ toggle

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Inkwisp Daemon
+Comment=Offline local speech-to-text background daemon
+Exec=@INKWISP_BIN@ daemon
+Icon=inkwisp
+Terminal=false
+Categories=Utility;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
