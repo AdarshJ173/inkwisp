@@ -427,7 +427,6 @@ export function buildSubscribeMessage(shortcut = '<Super><Alt>v', spectrumBins =
         op: 'subscribe',
         role: 'dock',
         client: 'inkwisp-gnome-dock',
-        protocol: PROTOCOL_VERSION,
         protocol_version: PROTOCOL_VERSION,
         spectrum_bins: spectrumBins,
         capabilities: {

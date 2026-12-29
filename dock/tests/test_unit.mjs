@@ -286,7 +286,8 @@ test('NDJSON byte framer handles split multi-byte UTF-8 without GJS TextDecoder 
 
 test('protocol message builders match locked Inkwisp schema', () => {
     const sub = buildSubscribeMessage('<Super><Alt>v', 24);
-    assert(sub.op === 'subscribe' && sub.role === 'dock' && sub.spectrum_bins === 24, 'subscribe');
+    assert(sub.op === 'subscribe' && sub.role === 'dock' && sub.protocol_version === 1 && sub.spectrum_bins === 24, 'subscribe');
+    assert(!('protocol' in sub), 'subscribe must not emit duplicate protocol alias alongside protocol_version');
     const ack = buildDeliveryResponse(
         { event: 'deliver', session_id: 7 },
         { ackOutcome: 'pasted', replyOutcome: 'pasted', pasteChord: 'ctrl_shift_v', detail: null },
