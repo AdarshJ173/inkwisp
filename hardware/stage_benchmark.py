@@ -403,7 +403,7 @@ def run_onnx_stage_benchmark(
 
     t_load0 = time.perf_counter()
     wrapper = onnx_asr.load_model(
-        "cohere-transcribe-2.0-nano",
+        "cohere-transcribe-2",
         path=model_dir,
         quantization=quant,
         sess_options=cpu_opts,
