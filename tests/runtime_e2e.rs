@@ -1468,3 +1468,125 @@ async fn empty_recognition_and_digital_silence_emit_visible_error_and_persist_la
 
     shutdown_daemon(&h.sock_path, handle).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_dock_zero_spectrum_bins_suppresses_audio_while_preserving_dock() {
+    let h = TempHarness::new("diag_bins_zero", 10, "status fallback ok");
+    let mut cfg = h.base_config();
+    cfg.audio.speech_rms_threshold = 0.005;
+    cfg.delivery.auto_idle_ms = 120;
+
+    let (backend, _active) = ScriptedAudioBackend::continuous(5);
+    let rt = DaemonRuntime::new(
+        cfg,
+        h.config_path.clone(),
+        h.sock_path.clone(),
+        backend,
+    );
+    let lp = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lp, true).await });
+    wait_for_socket(&h.sock_path).await;
+
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+
+    // Connect a non-dock diagnostic subscriber requesting spectrum_bins: 0.
+    let diag_stream = UnixStream::connect(&h.sock_path).await.expect("connect diag");
+    let (dr, mut dw) = diag_stream.into_split();
+    dw.write_all(
+        br#"{"op":"subscribe","role":"diagnostic","protocol_version":1,"spectrum_bins":0,"capabilities":{}}"#,
+    )
+    .await
+    .unwrap();
+    dw.write_all(b"\n").await.unwrap();
+    dw.flush().await.unwrap();
+    let mut diag = MockDock {
+        reader: BufReader::new(dr),
+        writer: dw,
+    };
+
+    // Consume initial handshake on diagnostic subscriber.
+    let mut diag_sub = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !diag_sub && Instant::now() < deadline {
+        if let Some(DaemonEvent::Subscribed { ok: true, .. }) =
+            diag.next_event_timeout(Duration::from_millis(200)).await
+        {
+            diag_sub = true;
+        }
+    }
+    assert!(diag_sub, "diagnostic subscriber handshake must succeed");
+
+    // Trigger full dictation lifecycle via dock.
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":77,"app_id":"org.gnome.TextEditor","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:77","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+
+    let mut dock_audio_count = 0usize;
+    let mut dock_audio_bins = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while dock_audio_count < 3 && Instant::now() < deadline {
+        if let Some(DaemonEvent::Audio { bins, .. }) =
+            dock.next_event_timeout(Duration::from_millis(200)).await
+        {
+            dock_audio_count += 1;
+            dock_audio_bins = bins.len();
+        }
+    }
+    assert!(dock_audio_count >= 3, "dock must still receive live audio spectrum frames");
+    assert_eq!(dock_audio_bins, 24, "dock spectrum bin count must remain 24");
+
+    dock.send_raw(
+        r#"{"op":"stop","focus":{"window_id":77,"app_id":"org.gnome.TextEditor","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:77","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+
+    // Complete delivery on dock.
+    let mut dock_saw_pasted = false;
+    let mut dock_saw_idle = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !dock_saw_idle && Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(200)).await {
+            match ev {
+                DaemonEvent::Deliver { session_id, text, .. } => {
+                    assert_eq!(text, "status fallback ok");
+                    dock.send_raw(&format!(
+                        r#"{{"op":"delivery_ack","session_id":{session_id},"ok":true,"outcome":"pasted"}}"#
+                    ))
+                    .await;
+                }
+                DaemonEvent::State {
+                    state: DockState::Pasted,
+                    ..
+                } => dock_saw_pasted = true,
+                DaemonEvent::State {
+                    state: DockState::Idle,
+                    ..
+                } if dock_saw_pasted => dock_saw_idle = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(dock_saw_pasted && dock_saw_idle, "dock must complete full delivery lifecycle");
+
+    // Drain diagnostic subscriber: must have received State transitions and ZERO Audio/Deliver events.
+    let mut diag_states = Vec::new();
+    let mut diag_audio_count = 0usize;
+    let mut diag_deliver_count = 0usize;
+    while let Some(ev) = diag.next_event_timeout(Duration::from_millis(120)).await {
+        match ev {
+            DaemonEvent::Audio { .. } => diag_audio_count += 1,
+            DaemonEvent::Deliver { .. } => diag_deliver_count += 1,
+            DaemonEvent::State { state, .. } => diag_states.push(state),
+            _ => {}
+        }
+    }
+    assert_eq!(diag_audio_count, 0, "diagnostic subscriber with spectrum_bins=0 must receive 0 Audio events");
+    assert_eq!(diag_deliver_count, 0, "diagnostic subscriber must never receive Deliver events");
+    assert!(diag_states.contains(&DockState::Listening), "diag states: {diag_states:?}");
+    assert!(diag_states.contains(&DockState::Transcribing), "diag states: {diag_states:?}");
+    assert!(diag_states.contains(&DockState::Pasted), "diag states: {diag_states:?}");
+    assert_eq!(diag_states.last(), Some(&DockState::Idle));
+
+    shutdown_daemon(&h.sock_path, handle).await;
+}

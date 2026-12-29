@@ -68,10 +68,15 @@ impl Subscriber {
     /// Returns `false` when the subscriber should be evicted (closed or control queue overflowed).
     fn try_send_event(&self, event: DaemonEvent) -> bool {
         match event {
-            DaemonEvent::Audio { .. } => match self.audio_tx.try_send(event) {
-                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
-                Err(mpsc::error::TrySendError::Closed(_)) => false,
-            },
+            DaemonEvent::Audio { .. } => {
+                if self.spectrum_bins == 0 {
+                    return !self.control_tx.is_closed();
+                }
+                match self.audio_tx.try_send(event) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+                    Err(mpsc::error::TrySendError::Closed(_)) => false,
+                }
+            }
             control_ev => match self.control_tx.try_send(control_ev) {
                 Ok(()) => true,
                 Err(mpsc::error::TrySendError::Full(_)) => {
@@ -340,9 +345,14 @@ impl DaemonRuntime {
                     let id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
                     let is_dock = role.as_deref().unwrap_or("dock") == "dock";
                     let can_deliver = is_dock && capabilities.supports_delivery();
-                    let bins = spectrum_bins
-                        .unwrap_or(self.config.read().await.audio.spectrum_bins)
-                        .clamp(8, 32);
+                    let suppress_audio = !is_dock && spectrum_bins == Some(0);
+                    let bins = if suppress_audio {
+                        0
+                    } else {
+                        spectrum_bins
+                            .unwrap_or(self.config.read().await.audio.spectrum_bins)
+                            .clamp(8, 32)
+                    };
                     let resolved_shortcut = shortcut
                         .or_else(|| capabilities.shortcut_label().map(String::from));
 
