@@ -565,13 +565,10 @@ export class DockState {
             this.anim.cLo[i] = lerp(this.anim.cLo[i], tgt.cLo[i], colorEase);
         }
 
-        // Clamp tiny residual tails cleanly to exact 0 when hidden so zero ghost line lingers
-        if (this._shouldHideWhenIdle() && this.anim.peakH < 0.22 && this.anim.horizonAlpha < 0.015) {
-            this.anim.peakH = 0;
-            this.anim.rimAlpha = 0;
-            this.anim.horizonAlpha = 0;
-            this.anim.energy = 0;
-        }
+        // Snap cleanly to exact zero target once hidden tail becomes visually empty so
+        // invisible halfW/color tails never keep the 60 Hz timer spinning after Clutter hides the actor.
+        if (this._shouldHideWhenIdle() && this.anim.peakH < 0.22 && this.anim.horizonAlpha < 0.015)
+            this.snapToTarget();
 
         return { tSec, elapsed };
     }
@@ -602,7 +599,7 @@ export class DockState {
      * Adaptive timer interval in milliseconds, or `null` when timer should be stopped (0% CPU).
      */
     recommendedIntervalMs(nowMs) {
-        if (this._shouldHideWhenIdle() && this.isSettled())
+        if (this._shouldHideWhenIdle() && (this.isSettled() || this.isVisuallyEmpty()))
             return null;
 
         if (this.reducedMotion) {

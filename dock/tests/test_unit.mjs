@@ -134,14 +134,29 @@ test('hidden idle visibility leaves zero hit rect, zero ghost tail, and stops ti
     assert(s.recommendedIntervalMs(116) === 16, '60Hz active while listening');
     assert(s.getHitRect().width > 0, 'hit rect active while listening');
 
-    // Returning to idle settles cleanly to exact zero (zero ghost line)
-    s.setState('idle', 500);
-    for (let t = 516; t <= 3000; t += 16)
+    // Returning to idle settles cleanly and stops timer on the VERY FIRST `!shouldBeVisible()` frame
+    // (simulating Clutter hiding _paintContainer and never invoking _onRepaint/step again).
+    s.setState('error', 500, { detail: 'no_speech_recognized' });
+    for (let t = 516; t <= 900; t += 16)
         s.step(t);
-    assert(s.isVisuallyEmpty(), 'returns completely visually empty');
+    s.setHovered(true);
+    s.step(916);
+    s.setState('idle', 920, { detail: null });
+
+    let hiddenAtMs = -1;
+    for (let t = 936; t <= 5000; t += 16) {
+        s.step(t);
+        if (!s.shouldBeVisible()) {
+            hiddenAtMs = t;
+            break; // Clutter hides actor here — ZERO further step() calls!
+        }
+    }
+    assert(hiddenAtMs > 920, 'hidden collapse reached !shouldBeVisible()');
+    assert(s.isVisuallyEmpty(), 'visually empty at exact hide frame');
+    assert(s.isSettled(), 'settled at exact hide frame (no invisible halfW/color tail)');
     assert(s.anim.peakH === 0 && s.anim.horizonAlpha === 0 && s.anim.rimAlpha === 0, 'zero residual tails');
-    assert(s.getHitRect().width === 0 && s.getHitRect().height === 0, 'zero hit rect after collapse');
-    assert(s.recommendedIntervalMs(3000) === null, 'timer parked after collapse');
+    assert(s.getHitRect().width === 0 && s.getHitRect().height === 0, 'zero hit rect at exact hide frame');
+    assert(s.recommendedIntervalMs(hiddenAtMs) === null, 'timer parked immediately on first hide frame (0% CPU)');
 });
 
 test('15s+ continuous listening hold persists across speech, silence, zero frames, and reduced motion', () => {
