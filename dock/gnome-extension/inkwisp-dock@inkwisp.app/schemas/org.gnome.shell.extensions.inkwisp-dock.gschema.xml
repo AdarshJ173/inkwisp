@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.inkwisp-dock"
+          path="/org/gnome/shell/extensions/inkwisp-dock/">
+    <key name="copilot-key-enabled" type="b">
+      <default>true</default>
+      <summary>Enable physical ASUS Copilot key trigger</summary>
+      <description>Use the physical Copilot key (Super+Shift+F23) for press-and-hold dictation and double-tap hands-free mode.</description>
+    </key>
+
+    <key name="toggle-shortcut" type="as">
+      <default>['&lt;Super&gt;&lt;Alt&gt;v']</default>
+      <summary>Alternative toggle shortcut</summary>
+      <description>Fallback GNOME keybinding to toggle dictation. Leave empty to disable the alternative shortcut.</description>
+    </key>
+
+    <key name="idle-visibility" type="s">
+      <choices>
+        <choice value="subtle"/>
+        <choice value="hidden"/>
+      </choices>
+      <default>'subtle'</default>
+      <summary>Idle dock visibility</summary>
+      <description>Show the subtle resting bottom OLED notch when idle ('subtle') or hide completely until active ('hidden').</description>
+    </key>
+
+    <key name="motion-mode" type="s">
+      <choices>
+        <choice value="system"/>
+        <choice value="reduced"/>
+        <choice value="full"/>
+      </choices>
+      <default>'system'</default>
+      <summary>Dock animation motion mode</summary>
+      <description>Follow GNOME accessibility reduced-motion and animation settings ('system'), force static reduced motion ('reduced'), or use full fluid animations ('full').</description>
+    </key>
+
+    <key name="monitor-mode" type="s">
+      <choices>
+        <choice value="active"/>
+        <choice value="primary"/>
+      </choices>
+      <default>'active'</default>
+      <summary>Dock monitor placement</summary>
+      <description>Anchor flush bottom-center on the monitor containing the active window ('active') or always on the primary monitor ('primary').</description>
+    </key>
+
+    <key name="delivery-mode" type="s">
+      <choices>
+        <choice value="paste-and-copy"/>
+        <choice value="copy-only"/>
+      </choices>
+      <default>'paste-and-copy'</default>
+      <summary>Transcript delivery behavior</summary>
+      <description>Paste into the confirmed original editable target while keeping the transcript copied ('paste-and-copy'), or strictly copy to clipboard without injecting paste chords ('copy-only').</description>
+    </key>
+
+    <key name="socket-path" type="s">
+      <default>''</default>
+      <summary>Custom control socket path</summary>
+      <description>Optional override for the private Inkwisp daemon Unix socket. Empty uses INKWISP_SOCKET, INKWISP_CONTROL_SOCK, or $XDG_RUNTIME_DIR/inkwisp/control.sock.</description>
+    </key>
+  </schema>
+</schemalist>

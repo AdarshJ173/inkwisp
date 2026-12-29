@@ -1,0 +1,16 @@
+{
+  "uuid": "inkwisp-dock@inkwisp.app",
+  "name": "Inkwisp Dock",
+  "description": "Native OLED halftone bottom-edge dock and Wayland session bridge for Inkwisp local speech-to-text",
+  "shell-version": [
+    "48",
+    "49",
+    "50",
+    "51"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.inkwisp-dock",
+  "session-modes": [
+    "user"
+  ],
+  "version": 1
+}
