@@ -49,12 +49,39 @@ pub enum DaemonError {
     Io(#[from] std::io::Error),
 }
 
+/// Bounded per-subscriber queue capacities to protect long-running daemon memory
+/// even if a GNOME Shell dock subscriber stalls or slows down.
+const CONTROL_EVENT_QUEUE_CAP: usize = 64;
+const AUDIO_EVENT_QUEUE_CAP: usize = 2;
+
 struct Subscriber {
-    tx: mpsc::UnboundedSender<DaemonEvent>,
+    control_tx: mpsc::Sender<DaemonEvent>,
+    audio_tx: mpsc::Sender<DaemonEvent>,
     is_dock: bool,
     can_deliver: bool,
     spectrum_bins: usize,
     shortcut: Option<String>,
+}
+
+impl Subscriber {
+    /// Deliver an event without blocking or unbounded allocation.
+    /// Returns `false` when the subscriber should be evicted (closed or control queue overflowed).
+    fn try_send_event(&self, event: DaemonEvent) -> bool {
+        match event {
+            DaemonEvent::Audio { .. } => match self.audio_tx.try_send(event) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            },
+            control_ev => match self.control_tx.try_send(control_ev) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    warn!("dropping stalled subscriber after bounded control queue filled");
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            },
+        }
+    }
 }
 
 struct DeliveryAckPayload {
@@ -125,7 +152,7 @@ impl DaemonRuntime {
         sd_notify::notify_ready("Listening (warming ASR engine)");
 
         // Spawn defense-in-depth GNOME ScreenSaver watcher.
-        let (lock_tx, mut lock_rx) = mpsc::unbounded_channel();
+        let (lock_tx, mut lock_rx) = mpsc::channel(16);
         self.screensaver.spawn_watcher(lock_tx);
         {
             let rt = Arc::clone(&self);
@@ -318,17 +345,35 @@ impl DaemonRuntime {
                     let resolved_shortcut = shortcut
                         .or_else(|| capabilities.shortcut_label().map(String::from));
 
-                    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<DaemonEvent>();
+                    let (control_tx, mut control_rx) =
+                        mpsc::channel::<DaemonEvent>(CONTROL_EVENT_QUEUE_CAP);
+                    let (audio_tx, mut audio_rx) =
+                        mpsc::channel::<DaemonEvent>(AUDIO_EVENT_QUEUE_CAP);
                     let writer_bg = Arc::clone(&writer);
                     tokio::spawn(async move {
-                        while let Some(ev) = ev_rx.recv().await {
+                        loop {
+                            let ev = tokio::select! {
+                                biased;
+                                maybe_ctrl = control_rx.recv() => {
+                                    match maybe_ctrl {
+                                        Some(ev) => ev,
+                                        None => break,
+                                    }
+                                }
+                                maybe_aud = audio_rx.recv() => {
+                                    match maybe_aud {
+                                        Some(ev) => ev,
+                                        None => break,
+                                    }
+                                }
+                            };
                             if write_json_line(&writer_bg, &ev).await.is_err() {
                                 break;
                             }
                         }
                     });
 
-                    let _ = ev_tx.send(DaemonEvent::Subscribed {
+                    let _ = control_tx.try_send(DaemonEvent::Subscribed {
                         ok: true,
                         protocol_version: PROTOCOL_VERSION,
                     });
@@ -338,7 +383,7 @@ impl DaemonRuntime {
                         let c = self.coordinator.lock().await;
                         (c.state(), c.session_id(), c.engine_ready())
                     };
-                    let _ = ev_tx.send(DaemonEvent::State {
+                    let _ = control_tx.try_send(DaemonEvent::State {
                         protocol_version: PROTOCOL_VERSION,
                         session_id: cur_sid,
                         state: cur_state,
@@ -354,7 +399,8 @@ impl DaemonRuntime {
                         subs.insert(
                             id,
                             Subscriber {
-                                tx: ev_tx,
+                                control_tx,
+                                audio_tx,
                                 is_dock,
                                 can_deliver,
                                 spectrum_bins: bins,
@@ -603,7 +649,13 @@ impl DaemonRuntime {
 
     async fn broadcast(&self, event: DaemonEvent) {
         let mut subs = self.subscribers.lock().await;
-        subs.retain(|_, s| s.tx.send(event.clone()).is_ok());
+        let before = subs.len();
+        subs.retain(|_, s| s.try_send_event(event.clone()));
+        let evicted = subs.len() != before;
+        drop(subs);
+        if evicted {
+            self.refresh_dock_status().await;
+        }
     }
 
     async fn broadcast_health(&self) {
@@ -629,7 +681,11 @@ impl DaemonRuntime {
         for effect in effects {
             match effect {
                 Effect::StartAudioCapture { session_id } => {
-                    self.start_capture_session(session_id).await;
+                    if !self.start_capture_session(session_id).await {
+                        // Capture failed or session was already cancelled/locked before capture came up:
+                        // do NOT emit any trailing stale BroadcastState(Listening).
+                        break;
+                    }
                 }
                 Effect::StopAudioCaptureAndFinalize { session_id } => {
                     let mut guard = self.active_capture.lock().await;
@@ -734,7 +790,7 @@ impl DaemonRuntime {
         }
     }
 
-    async fn start_capture_session(self: &Arc<Self>, session_id: u64) {
+    async fn start_capture_session(self: &Arc<Self>, session_id: u64) -> bool {
         let cfg = self.config.read().await.clone();
         let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(256);
 
@@ -750,9 +806,22 @@ impl DaemonRuntime {
                     &cfg,
                 );
                 Box::pin(self.execute_effects(effects)).await;
-                return;
+                return false;
             }
         };
+
+        // Guard against a sub-millisecond race where cancel/lock/shutdown arrived
+        // right while the audio backend was opening the capture stream.
+        {
+            let c = self.coordinator.lock().await;
+            if c.session_id() != session_id
+                || c.is_session_cancelled(session_id)
+                || c.state() != DockState::Listening
+            {
+                capture_guard.stop();
+                return false;
+            }
+        }
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -780,7 +849,7 @@ impl DaemonRuntime {
             let mut last_spectrum_sent = Instant::now() - spectrum_period;
 
             // Ordered incremental ASR segment pipeline running concurrently with live capture.
-            let (seg_tx, mut seg_rx) = mpsc::unbounded_channel::<SensitivePcm16>();
+            let (seg_tx, mut seg_rx) = mpsc::channel::<SensitivePcm16>(64);
             let engine_bg = Arc::clone(&rt.engine);
             let cancel_bg = Arc::clone(&cancel_flag);
             let asr_task = tokio::spawn(async move {
@@ -800,6 +869,8 @@ impl DaemonRuntime {
             });
 
             // Capture loop: stream FFT levels to dock & emit pause-chunked segments.
+            let mut user_stopped = false;
+            let mut stream_disconnected = false;
             loop {
                 tokio::select! {
                     biased;
@@ -810,10 +881,12 @@ impl DaemonRuntime {
                             let _ = asr_task.await;
                             return;
                         }
+                        user_stopped = true;
                         break;
                     }
                     maybe_frame = pcm_rx.recv() => {
                         let Some(frame) = maybe_frame else {
+                            stream_disconnected = true;
                             break;
                         };
                         if cancel_flag.load(Ordering::Acquire) {
@@ -842,7 +915,7 @@ impl DaemonRuntime {
 
                         // Pause-aware incremental chunking overlapped with ASR!
                         for completed in chunker.push(&frame) {
-                            let _ = seg_tx.send(completed);
+                            let _ = seg_tx.try_send(completed);
                         }
 
                         // If hard RAM safety cap reached, auto-stop gracefully.
@@ -855,10 +928,43 @@ impl DaemonRuntime {
                                 &cur_cfg,
                             );
                             rt.execute_effects(eff).await;
+                            user_stopped = true;
                             break;
                         }
                     }
                 }
+            }
+
+            // Unexpected mid-stream audio disconnect (mic unplugged / PipeWire node vanished):
+            // stop capture guard cleanly, abort partial ASR, and transition to Error -> auto-idle.
+            if stream_disconnected && !user_stopped && !cancel_flag.load(Ordering::Acquire) {
+                warn!(session_id, "audio capture stream disconnected mid-session");
+                cancel_flag.store(true, Ordering::Release);
+                {
+                    let mut guard = rt.active_capture.lock().await;
+                    if let Some(mut active) = guard.take() {
+                        if active.session_id == session_id {
+                            if let Some(cg) = active.capture_guard.take() {
+                                cg.stop();
+                            }
+                        } else {
+                            *guard = Some(active);
+                        }
+                    }
+                }
+                drop(seg_tx);
+                rt.engine.request_cancel_active().await;
+                let _ = asr_task.await;
+                let cur_cfg = rt.config.read().await.clone();
+                let eff = rt.coordinator.lock().await.handle_outcome(
+                    Instant::now(),
+                    session_id,
+                    DockState::Error,
+                    Some("audio_stream_disconnected".to_string()),
+                    &cur_cfg,
+                );
+                rt.execute_effects(eff).await;
+                return;
             }
 
             // Drain any final samples already queued in channel before closing.
@@ -869,13 +975,13 @@ impl DaemonRuntime {
                     return;
                 }
                 for completed in chunker.push(&frame) {
-                    let _ = seg_tx.send(completed);
+                    let _ = seg_tx.try_send(completed);
                 }
             }
 
             let (tail_opt, digital_silence) = chunker.finish();
             if let Some(tail) = tail_opt {
-                let _ = seg_tx.send(tail);
+                let _ = seg_tx.try_send(tail);
             }
             drop(seg_tx);
 
@@ -918,6 +1024,8 @@ impl DaemonRuntime {
             rt.finalize_delivery(session_id, sanitized, digital_silence)
                 .await;
         });
+
+        true
     }
 
     async fn finalize_delivery(
@@ -972,7 +1080,7 @@ impl DaemonRuntime {
                     let subs = self.subscribers.lock().await;
                     subs.values()
                         .find(|s| s.is_dock && s.can_deliver)
-                        .map(|s| s.tx.send(deliver_event).is_ok())
+                        .map(|s| s.try_send_event(deliver_event))
                         .unwrap_or(false)
                 };
 

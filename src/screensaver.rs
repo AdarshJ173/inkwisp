@@ -62,7 +62,7 @@ impl ScreenLockGuard {
     }
 
     /// Spawn a background watcher forwarding `ActiveChanged(bool)` events.
-    pub fn spawn_watcher(&self, lock_tx: mpsc::UnboundedSender<bool>) {
+    pub fn spawn_watcher(&self, lock_tx: mpsc::Sender<bool>) {
         let cached = Arc::clone(&self.cached_locked);
         let available = Arc::clone(&self.available);
         tokio::spawn(async move {
@@ -78,7 +78,7 @@ impl ScreenLockGuard {
             if let Ok(initial) = proxy.get_active().await {
                 available.store(true, Ordering::Release);
                 cached.store(initial, Ordering::Release);
-                let _ = lock_tx.send(initial);
+                let _ = lock_tx.send(initial).await;
             }
 
             let Ok(mut stream) = proxy.receive_active_changed().await else {
@@ -91,7 +91,7 @@ impl ScreenLockGuard {
                     Ok(args) => {
                         let active = *args.active();
                         cached.store(active, Ordering::Release);
-                        let _ = lock_tx.send(active);
+                        let _ = lock_tx.send(active).await;
                     }
                     Err(e) => {
                         warn!(error = %e, "failed to decode ScreenSaver ActiveChanged signal");

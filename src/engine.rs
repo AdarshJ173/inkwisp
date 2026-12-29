@@ -107,6 +107,8 @@ pub struct EngineManager {
     info: RwLock<EngineInfo>,
     next_req_id: AtomicU64,
     active_infer_id: AtomicU64,
+    /// Serializes child worker spawns so concurrent prewarm + request never double-spawn.
+    start_gate: Mutex<()>,
     /// Serializes inference writes so raw binary PCM frames can never interleave on stdin.
     infer_gate: Mutex<()>,
 }
@@ -129,6 +131,7 @@ impl EngineManager {
             info: RwLock::new(info),
             next_req_id: AtomicU64::new(1),
             active_infer_id: AtomicU64::new(0),
+            start_gate: Mutex::new(()),
             infer_gate: Mutex::new(()),
         }
     }
@@ -148,6 +151,20 @@ impl EngineManager {
 
     /// Ensure the warm worker process is running and ready.
     pub async fn ensure_started(&self) -> Result<EngineInfo, EngineError> {
+        // Fast path when already warm.
+        {
+            let guard = self.worker.lock().await;
+            if let Some(ref w) = *guard {
+                if !w.exited.load(Ordering::Acquire) {
+                    let info = self.info.read().await.clone();
+                    if info.ready {
+                        return Ok(info);
+                    }
+                }
+            }
+        }
+        // Serialize concurrent cold starts (e.g. daemon prewarm + immediate transcribe-file).
+        let _start_guard = self.start_gate.lock().await;
         {
             let guard = self.worker.lock().await;
             if let Some(ref w) = *guard {
