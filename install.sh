@@ -247,8 +247,12 @@ install_engine_venv() {
 
   if [[ -f "${ENGINE_SRC_DIR}/scripts/install_env.sh" ]]; then
     log "Provisioning private Python engine venv via engine/scripts/install_env.sh..."
-    local -a env_args=()
-    [[ "$USE_CUDA" == "1" ]] && env_args+=("--cuda")
+    local -a env_args=("--venv" "$VENV_DIR")
+    if [[ "$USE_CUDA" == "1" ]]; then
+      env_args+=("--cuda")
+    else
+      env_args+=("--cpu")
+    fi
     INKWISP_ENGINE_VENV="$VENV_DIR" bash "${ENGINE_SRC_DIR}/scripts/install_env.sh" "${env_args[@]}"
   elif [[ -f "${ENGINE_SRC_DIR}/pyproject.toml" ]]; then
     log "Provisioning private Python engine venv at ${VENV_DIR}..."
@@ -293,15 +297,15 @@ provision_models() {
   fi
 
   if [[ "$DRY_RUN" == "1" ]]; then
-    echo "[dry-run] INKWISP_MODELS_DIR=${MODELS_DIR} ${BIN_DIR}/inkwisp-engine download --variant ${VARIANT}"
-    echo "[dry-run] INKWISP_MODELS_DIR=${MODELS_DIR} ${BIN_DIR}/inkwisp-engine verify --variant ${VARIANT}"
+    echo "[dry-run] INKWISP_MODELS_DIR=${MODELS_DIR} ${BIN_DIR}/inkwisp-engine download --quantization ${VARIANT}"
+    echo "[dry-run] INKWISP_MODELS_DIR=${MODELS_DIR} ${BIN_DIR}/inkwisp-engine verify --quantization ${VARIANT}"
     return 0
   fi
 
   mkdir -p "$MODELS_DIR"
-  log "Downloading and verifying local speech model (variant=${VARIANT}) into ${MODELS_DIR}..."
-  INKWISP_MODELS_DIR="$MODELS_DIR" "${BIN_DIR}/inkwisp-engine" download --variant "$VARIANT"
-  INKWISP_MODELS_DIR="$MODELS_DIR" "${BIN_DIR}/inkwisp-engine" verify --variant "$VARIANT"
+  log "Downloading and verifying local speech model (quantization=${VARIANT}) into ${MODELS_DIR}..."
+  INKWISP_MODELS_DIR="$MODELS_DIR" "${BIN_DIR}/inkwisp-engine" download --quantization "$VARIANT"
+  INKWISP_MODELS_DIR="$MODELS_DIR" "${BIN_DIR}/inkwisp-engine" verify --quantization "$VARIANT"
 }
 
 install_icons_and_desktop() {
