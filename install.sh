@@ -245,11 +245,11 @@ install_engine_venv() {
 
   mkdir -p "$DATA_DIR" "$CACHE_DIR" "$BIN_DIR"
 
-  if [[ -x "${ENGINE_SRC_DIR}/scripts/install_env.sh" ]]; then
+  if [[ -f "${ENGINE_SRC_DIR}/scripts/install_env.sh" ]]; then
     log "Provisioning private Python engine venv via engine/scripts/install_env.sh..."
     local -a env_args=()
     [[ "$USE_CUDA" == "1" ]] && env_args+=("--cuda")
-    INKWISP_ENGINE_VENV="$VENV_DIR" "${ENGINE_SRC_DIR}/scripts/install_env.sh" "${env_args[@]}"
+    INKWISP_ENGINE_VENV="$VENV_DIR" bash "${ENGINE_SRC_DIR}/scripts/install_env.sh" "${env_args[@]}"
   elif [[ -f "${ENGINE_SRC_DIR}/pyproject.toml" ]]; then
     log "Provisioning private Python engine venv at ${VENV_DIR}..."
     local pkg_spec="${ENGINE_SRC_DIR}[cpu]"
@@ -382,10 +382,10 @@ install_startup_service() {
 
   local extra_env=""
   if [[ -n "${INKWISP_ENGINE_VENV:-}" ]]; then
-    extra_env+=$'\n'"Environment=INKWISP_ENGINE_BIN=${VENV_DIR}/bin/inkwisp-engine"
+    extra_env+=$'\n'"Environment=\"INKWISP_ENGINE_BIN=${VENV_DIR}/bin/inkwisp-engine\""
   fi
   if [[ -n "${INKWISP_MODELS_DIR:-}" ]]; then
-    extra_env+=$'\n'"Environment=INKWISP_MODELS_DIR=${MODELS_DIR}"
+    extra_env+=$'\n'"Environment=\"INKWISP_MODELS_DIR=${MODELS_DIR}\""
   fi
 
   if detect_systemd_user; then
@@ -401,7 +401,7 @@ install_startup_service() {
 
       if command -v systemd-analyze >/dev/null 2>&1; then
         local verify_err
-        if ! verify_err="$(SYSTEMD_UNIT_PATH="${SYSTEMD_USER_DIR}:/usr/lib/systemd/user" systemd-analyze --user verify "$unit_dst" 2>&1)"; then
+        if ! verify_err="$(SYSTEMD_UNIT_PATH="${SYSTEMD_USER_DIR}:/usr/lib/systemd/user:/lib/systemd/user" systemd-analyze --user verify "$unit_dst" 2>&1)"; then
           echo "ERROR: systemd-analyze --user verify failed for ${unit_dst}:" >&2
           echo "$verify_err" >&2
           exit 1

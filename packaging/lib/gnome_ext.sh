@@ -112,7 +112,10 @@ inkwisp_gnome_install_extension() {
     while IFS= read -r -d '' entry; do
       base="$(basename "$entry")"
       case "$base" in
-        extension.js|prefs.js|metadata.json|stylesheet.css|stylesheet-dark.css|stylesheet-light.css|schemas|po|locale|*.zip|*.tmp)
+        .*|*~|*.swp|*.swo|*.zip|*.tmp|*.test.js|tests|__pycache__)
+          continue
+          ;;
+        extension.js|prefs.js|metadata.json|stylesheet.css|stylesheet-dark.css|stylesheet-light.css|schemas|po|locale)
           continue
           ;;
       esac
