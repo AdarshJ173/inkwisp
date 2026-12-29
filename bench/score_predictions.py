@@ -65,8 +65,10 @@ def score_jsonl(manifest_path: Path, predictions_path: Path, run_id: str, mode: 
     }
 
 
-def render_markdown_table(results: list[dict[str, Any]]) -> str:
+def render_markdown_tables(results: list[dict[str, Any]]) -> str:
     lines: list[str] = []
+
+    # 1. Headline summary table
     lines.append("### Overall Summary (Cold Load Separated from Warm Transcription)")
     lines.append("")
     lines.append(
@@ -117,6 +119,73 @@ def render_markdown_table(results: list[dict[str, Any]]) -> str:
             f"{sub_wer('uk_ireland_dialects')} | {sub_wer('long_gt35s')} | {sil_str} | "
             f"{fmt(rss_mib)} | {fmt(vram)} |"
         )
+
+    # 2. Duration bucket breakdown
+    lines.append("")
+    lines.append("### Warm Latency & RTF by Audio Duration Bucket")
+    lines.append("")
+    lines.append(
+        "| Run ID | Short <4s p50/p95 (ms) | Medium 4-15s p50/p95 (ms) | "
+        "Long 15-35s mean (ms) | Long >35s mean (ms) / RTFx | Silence p50 (ms) |"
+    )
+    lines.append("| :--- | ---: | ---: | ---: | ---: | ---: |")
+    for r in results:
+        buckets = r["evaluation"].get("by_duration_bucket", {})
+
+        def p50_p95(name: str) -> str:
+            b = buckets.get(name)
+            if not b:
+                return "n/a"
+            w = b["timings"]["wall_ms"]
+            return f"{fmt(w['p50'])} / {fmt(w['p95'])}"
+
+        def mean_only(name: str) -> str:
+            b = buckets.get(name)
+            if not b:
+                return "n/a"
+            return fmt(b["timings"]["wall_ms"]["mean"])
+
+        def long_gt35_str() -> str:
+            b = buckets.get("long_gt35s")
+            if not b:
+                return "n/a"
+            t = b["timings"]
+            return f"{fmt(t['wall_ms']['mean'])} ({fmt(t['aggregate_rtfx_wall'], 'x')})"
+
+        def sil_p50() -> str:
+            b = buckets.get("silence_edge")
+            if not b:
+                return "n/a"
+            return fmt(b["timings"]["wall_ms"]["p50"])
+
+        lines.append(
+            f"| `{r['run_id']}` | {p50_p95('short_lt4s')} | {p50_p95('medium_4_15s')} | "
+            f"{mean_only('long_15_35s')} | {long_gt35_str()} | {sil_p50()} |"
+        )
+
+    # 3. Normalizer & mode diagnostic table
+    lines.append("")
+    lines.append("### Accuracy Normalizer & Mode Diagnostics (Micro-WER / CER)")
+    lines.append("")
+    lines.append(
+        "| Run ID | Mode | All Speech `open_asr` WER (S/D/I) | All Speech `basic` WER | "
+        "All Speech CER | Monsoon `open_asr` WER | Monsoon `no_fillers` WER (diag.) |"
+    )
+    lines.append("| :--- | :--- | :--- | ---: | ---: | ---: | ---: |")
+    for r in results:
+        mode = r.get("config", {}).get("mode", "n/a")
+        ov = r["evaluation"]["overall_all_speech"]
+        oa = ov["accuracy_open_asr"]
+        ba = ov["accuracy_basic"]
+        sdi = f"{oa['wer_pct']}% ({oa['word_subs']}/{oa['word_dels']}/{oa['word_ins']} of {oa['ref_words']}w)" if oa["wer_pct"] is not None else "n/a"
+        mn = r["evaluation"]["by_subset"].get("monsoon_en_in")
+        mn_oa = fmt(mn["accuracy_open_asr"]["wer_pct"], "%") if mn else "n/a"
+        mn_nf = fmt(mn["accuracy_no_fillers"]["wer_pct"], "%") if mn else "n/a"
+        lines.append(
+            f"| `{r['run_id']}` | {mode} | {sdi} | {fmt(ba['wer_pct'], '%')} | "
+            f"{fmt(oa['cer_pct'], '%')} | {mn_oa} | {mn_nf} |"
+        )
+
     return "\n".join(lines) + "\n"
 
 
@@ -135,7 +204,7 @@ def main() -> int:
         else:
             loaded.append(json.loads(p.read_text(encoding="utf-8")))
 
-    md = render_markdown_table(loaded)
+    md = render_markdown_tables(loaded)
     sys.stdout.write(md)
     if args.json_out:
         args.json_out.write_text(json.dumps(loaded, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
