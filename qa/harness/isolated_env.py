@@ -451,12 +451,18 @@ class IsolatedDesktopSession:
             )
             raise RuntimeError(f"Headless GNOME Shell failed to start:\n{log[-1500:]}")
 
-        # Discover private Wayland display socket
-        socks = sorted(
-            p.name
-            for p in (self.root / "run").iterdir()
-            if p.name.startswith("wayland-") and not p.name.endswith(".lock")
-        )
+        # Discover private Wayland display socket (wait briefly in case D-Bus came up first)
+        socks: list[str] = []
+        sock_deadline = time.monotonic() + 5.0
+        while time.monotonic() < sock_deadline:
+            socks = sorted(
+                p.name
+                for p in (self.root / "run").iterdir()
+                if p.name.startswith("wayland-") and not p.name.endswith(".lock")
+            )
+            if socks:
+                break
+            time.sleep(0.1)
         if not socks:
             raise RuntimeError("No Wayland display socket created by headless GNOME Shell")
         self.wayland_display = socks[0]
