@@ -143,6 +143,8 @@ def sanitize_ready_payload(rp: dict[str, Any]) -> dict[str, Any]:
         "model_revision",
         "device",
         "provider",
+        "encoder_provider",
+        "decoder_provider",
         "active_session_providers",
         "available_ort_providers",
         "quantization",

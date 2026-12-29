@@ -73,13 +73,19 @@ def query_gpu_snapshot() -> dict[str, Any] | None:
         )
         line = proc.stdout.strip().splitlines()[0]
         parts = [p.strip() for p in line.split(",")]
+        def _opt_float(val: str) -> float | None:
+            try:
+                return round(float(val), 1)
+            except ValueError:
+                return None
+
         return {
             "name": parts[0],
-            "memory_total_mib": int(parts[1]),
-            "memory_used_mib": int(parts[2]),
+            "memory_total_mib": int(float(parts[1])),
+            "memory_used_mib": int(float(parts[2])),
             "pstate": parts[3],
-            "temperature_c": int(parts[4]) if parts[4].isdigit() else None,
-            "utilization_pct": int(parts[5]) if parts[5].isdigit() else None,
+            "temperature_c": _opt_float(parts[4]),
+            "utilization_pct": int(float(parts[5])) if _opt_float(parts[5]) is not None else None,
             "driver_version": parts[6],
         }
     except Exception:
