@@ -61,24 +61,26 @@ What `./install.sh` does:
 ./install.sh --dry-run                                           # Preview planned actions without writing files
 ```
 
-## Controls and First-Install GNOME Wayland Note
+## Controls and GNOME Wayland Reload Note
 
 Primary control uses the physical Copilot key:
 
-- **Press and hold** to start listening immediately; **release** to finish.
-- **Double-tap** to start continuous hands-free dictation; **double-tap** again to finish.
+- **Press and hold** to start listening immediately; **release** to finish and deliver (paste runs only on release).
+- **Double-tap** to start continuous hands-free dictation; **double-tap** again to finish and deliver.
 - Single short taps and key repeat are ignored so no noise or accidental shortcuts are sent.
+- While idle, the dock is hidden by default (`idle-visibility=hidden`, zero size and no click target until active; `subtle` remains optional in Preferences).
 - Final transcriptions are always copied to the clipboard and pasted only when the original focused editable target is verified (otherwise copy-only).
 - `Super+Alt+V` remains available as an optional keyboard shortcut in Preferences.
 
-On GNOME Shell 51 (Wayland), GNOME Shell scans `~/.local/share/gnome-shell/extensions/` only when a session starts, and Wayland sessions cannot restart GNOME Shell in place. On a clean first install:
+On GNOME Shell 51 (Wayland), GNOME Shell scans `~/.local/share/gnome-shell/extensions/` only when a session starts, and Wayland sessions cannot restart GNOME Shell in place. On a clean first install (or after updating an already-loaded extension):
 
 - `./install.sh` compiles the extension schema and safely adds `inkwisp-dock@inkwisp.app` to `org.gnome.shell enabled-extensions` without touching other extensions or safety settings.
-- No logout or shell restart is triggered automatically. Log out and back in once for the dock and native shortcuts to activate automatically.
-- Until that login, the daemon and CLI work immediately:
+- No logout or shell restart is triggered automatically. Log out and back in once so GNOME Shell loads the new or updated `inkwisp-dock@inkwisp.app` code and native shortcuts.
+- Until that login, the daemon and CLI work immediately (including allowlisted, zero-transcript `last_session` diagnostics):
 
 ```sh
 inkwisp status
+inkwisp status --json | jq '.last_session'
 inkwisp doctor
 inkwisp toggle
 ```

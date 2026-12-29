@@ -15,13 +15,15 @@
 ## Controls and Delivery Safety
 
 - **Physical ASUS Copilot key (primary control)**:
-  - **Press and hold** starts listening immediately on key-down; **release** finishes and delivers.
+  - **Press and hold** starts listening immediately on key-down; **release** finishes and delivers (paste runs only after release).
   - **Double-tap** latches continuous hands-free dictation; **double-tap** again finishes and delivers.
   - **Single short tap** and **held key repeat** are suppressed so accidental presses never trigger noise, empty transcripts, or restarts.
   - **`Escape`** cancels active listening immediately with zero clipboard write.
   - **`Super+Alt+V`** remains available as an optional keyboard shortcut in Preferences.
+- **Zero-footprint idle dock**:
+  - Hidden by default while idle (`idle-visibility=hidden`): zero visible height and no clickable hit area until dictation starts (`subtle` resting notch remains optional in Preferences).
 - **Always-copy with focus-confirmed safe paste**:
-  - Every valid final dictation is copied to the clipboard.
+  - Every valid final dictation is copied to the clipboard on release/finish.
   - Automatic paste runs only when live GNOME Shell compositor checks confirm the original focused window and editable control are unchanged (`Ctrl+V` for GUI fields, `Ctrl+Shift+V` for terminals such as Ptyxis, GNOME Console, Kitty, Alacritty, and Ghostty, never Enter).
   - Missing, drifted, non-editable, or ambiguous targets fall back to copy-only with zero synthetic keystrokes.
   - Screen lock and password/authentication prompts hard-cancel with zero clipboard write and zero paste.
@@ -42,14 +44,17 @@ Clean per-user uninstall (preserves `~/.config/inkwisp/config.toml` and cached w
 
 Other install targets: `./install.sh --backend native --device vulkan:igpu --variant q4_k_m` (integrated GPU), `./install.sh --backend native --device auto --variant q4_k_m` (automatic fallback `vulkan:dgpu -> cuda [when built] -> vulkan:igpu -> cpu`), or `./install.sh` (ONNX CPU `int8` default). Explicit `--device vulkan:dgpu` fails fast rather than falling back silently.
 
-**First-install GNOME Shell Wayland note**: GNOME Shell scans user extensions only at session start and cannot restart in place on Wayland. Log out and back in once after a first install so `inkwisp-dock@inkwisp.app` and native shortcuts activate automatically. CLI commands work immediately:
+**GNOME Shell Wayland reload note**: GNOME Shell scans user extensions only at session start and keeps already-loaded extension JavaScript in memory on Wayland. Log out and back in once after a first install or after updating `inkwisp-dock@inkwisp.app` so the updated dock UI and native shortcuts load. CLI commands work immediately:
 
 ```sh
 inkwisp status
+inkwisp status --json | jq '.last_session'
 inkwisp doctor
 inkwisp toggle
 inkwisp transcribe-file clip.wav --json
 ```
+
+`last_session` reports only allowlisted in-memory session metadata (`session_id`, `outcome`, `recording_ms`) with zero transcript text logged or stored.
 
 ## Measured Performance and Verification
 
