@@ -44,6 +44,7 @@ class DummyTargetApp(Gtk.Application):
         title: str,
         maximize: bool = False,
         dark: bool = False,
+        bg_hex: str | None = None,
     ):
         super().__init__(application_id=app_id)
         self.mode = mode
@@ -51,6 +52,7 @@ class DummyTargetApp(Gtk.Application):
         self.window_title = title
         self.maximize = maximize
         self.dark = dark
+        self.bg_hex = bg_hex
         self.key_events: list[dict] = []
         self.text_value = ""
         self.focused = False
@@ -153,9 +155,10 @@ class DummyTargetApp(Gtk.Application):
             settings = Gtk.Settings.get_default()
             if settings is not None:
                 settings.set_property("gtk-application-prefer-dark-theme", True)
+            bg = self.bg_hex or "#121216"
             css = Gtk.CssProvider()
             css.load_from_string(
-                "window, textview, textview text { background-color: #121216; color: #e8e8ee; border: none; box-shadow: none; outline: none; }"
+                f"window, textview, textview text {{ background-color: {bg}; color: #e8e8ee; border: none; box-shadow: none; outline: none; }}"
             )
             Gtk.StyleContext.add_provider_for_display(
                 Gdk.Display.get_default(),
@@ -232,6 +235,7 @@ def main() -> int:
     parser.add_argument("--title", default=None)
     parser.add_argument("--maximize", action="store_true")
     parser.add_argument("--dark", action="store_true")
+    parser.add_argument("--bg-hex", default=None)
     args = parser.parse_args()
 
     app_id = args.app_id or DEFAULT_APP_IDS[args.mode]
@@ -246,6 +250,7 @@ def main() -> int:
         title,
         maximize=args.maximize,
         dark=args.dark,
+        bg_hex=args.bg_hex,
     )
 
     def _handle_sig(_signum, _frame):

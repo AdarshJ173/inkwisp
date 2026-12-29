@@ -872,6 +872,7 @@ export default class QaShotExtension extends Extension {
         title: Optional[str] = None,
         maximize: bool = False,
         dark: bool = False,
+        bg_hex: Optional[str] = None,
     ) -> DummyWindowHandle:
         script = Path(__file__).resolve().parent / "dummy_target.py"
         idx = len(self._windows)
@@ -886,6 +887,8 @@ export default class QaShotExtension extends Extension {
             cmd.append("--maximize")
         if dark:
             cmd.append("--dark")
+        if bg_hex:
+            cmd += ["--bg-hex", bg_hex]
         proc = self._spawn(cmd, log_name)
         handle = DummyWindowHandle(
             mode=mode,
