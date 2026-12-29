@@ -29,7 +29,7 @@ Synchronous request-response runs (`wall_ms >= infer_ms` verified on all 520 row
 | Regime / Run (Backend, Device, Quant, Mode) | Cold Ready (ms) | Warm p50 / p95 (ms) | Wall RTFx | Open-ASR WER | Silence Halluc. | Peak RSS / VRAM (MiB) |
 |---|---:|---:|---:|---:|---:|---:|
 | **Daemon CLI** Native RTX 4050 Vulkan `Q4_K_M` (`clean`, selected) | 531.5 | **33.76 / 298.79** | **138.4x** | **1.94%** | **0/3** | 639 / 447** |
-| **Daemon CLI** ONNX RTX 4050 CUDA `FP16` (`verbatim`) | ~1,950 | 132.47 / 430.43 | 54.2x | 1.73% | 0/3 | 2,346 / n.a. |
+| **Daemon CLI** ONNX RTX 4050 CUDA `FP16` (`verbatim`) | n.a. | 132.47 / 430.43 | 54.2x | 1.73% | 0/3 | 2,346 / n.a. |
 | **Worker** Native RTX 4050 Vulkan `Q4_K_M` (`clean`, warm cache) | 450.1 | 30.41 / 136.26 | 194.3x | 1.94% | 0/3 | 608 / 447 |
 | **Worker** Native RTX 4050 Vulkan `Q4_K_M` (`clean`, cold shader cache) | 1,954.7 | 36.04 / 907.65 | 37.4x | 1.94% | 0/3 | 807 / 447 |
 | **Worker** Native RTX 4050 Vulkan `Q8_0` (`clean`) | 702.4 | 30.37 / 148.25 | 178.2x | 1.94% | 0/3 | 596 / 627 |
@@ -58,6 +58,8 @@ Real physical ASUS Copilot key hardware debounce and EC release ordering, real p
 
 ## Reproduce (Fish Shell)
 
+For full benchmark runner replay steps, see [docs/benchmarks.md#reproducing-the-benchmark](https://github.com/AdarshJ173/inkwisp/blob/815c7b1d45c8a64f239889aac2c189b8b4da88b8/docs/benchmarks.md#reproducing-the-benchmark).
+
 ```fish
 # Isolated Copilot, focus, and full-stack native E2E QA (zero host dconf edits)
 gjs -m dock/tests/test_copilot.mjs
@@ -66,8 +68,8 @@ python3 dock/tests/test_copilot_isolated_shell.py
 python3 dock/tests/test_focus_gnome_headless.py
 python3 qa/smoke_isolated_e2e.py --mode app --backend native --device vulkan:dgpu --quantization q4_k_m --runs 5
 
-# Hardware audit and 40-clip public benchmark verification
+# Hardware audit and published 40-clip benchmark summary inspection
 python3 hardware/probe_acceleration.py
 python3 bench/prepare_corpus.py --verify
-python3 bench/score_predictions.py bench/results/*.json
+python3 -m json.tool bench/results/summary.json
 ```
