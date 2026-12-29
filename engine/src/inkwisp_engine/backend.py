@@ -95,6 +95,8 @@ class InkwispEngine:
         self._ts_model: Any = None
         self._active_device: str = self._config.device
         self._active_provider: str = ""
+        self._encoder_provider: str = ""
+        self._decoder_provider: str = ""
         self._load_ms: float = 0.0
         self._warmup_ms: float = 0.0
         self._requests_served: int = 0
@@ -118,6 +120,14 @@ class InkwispEngine:
     @property
     def active_provider(self) -> str:
         return self._active_provider
+
+    @property
+    def encoder_provider(self) -> str:
+        return self._encoder_provider
+
+    @property
+    def decoder_provider(self) -> str:
+        return self._decoder_provider
 
     @property
     def load_ms(self) -> float:
@@ -164,6 +174,41 @@ class InkwispEngine:
 
         available_providers = list(ort.get_available_providers())
         req_device = self._config.device
+
+        cuda_provider_opts: dict[str, Any] = {
+            "device_id": 0,
+            "arena_extend_strategy": "kSameAsRequested",
+            "cudnn_conv_algo_search": "HEURISTIC",
+        }
+
+        def _make_sess_options(num_threads: int) -> Any:
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = num_threads
+            opts.inter_op_num_threads = 1
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            opts.log_severity_level = 3
+            return opts
+
+        cpu_sess_options = _make_sess_options(self._config.threads)
+        preproc_sess_options = _make_sess_options(min(4, self._config.threads))
+
+        # Keep lightweight audio DSP/mel preprocessing and resampling strictly on CPU
+        # so capture/preprocessing never contends with or copies tiny buffers to GPU.
+        cpu_preproc_cfg = {
+            "sess_options": preproc_sess_options,
+            "providers": ["CPUExecutionProvider"],
+            "use_numpy_preprocessors": True,
+        }
+        cpu_resampler_cfg = {
+            "sess_options": preproc_sess_options,
+            "providers": ["CPUExecutionProvider"],
+        }
+
+        asr_config: dict[str, Any] | None = None
+        decoder_config: dict[str, Any] | None = None
+        providers: list[Any]
+
         if req_device == "cpu":
             providers = ["CPUExecutionProvider"]
             resolved_device = "cpu"
@@ -173,22 +218,35 @@ class InkwispEngine:
                     "BACKEND_ERROR",
                     "CUDAExecutionProvider is not available in the installed onnxruntime package.",
                 )
-            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            cuda_sess_options = _make_sess_options(min(4, self._config.threads))
+            providers = [("CUDAExecutionProvider", cuda_provider_opts), "CPUExecutionProvider"]
+            asr_config = {"sess_options": cuda_sess_options, "providers": providers}
+            decoder_config = {"sess_options": cuda_sess_options, "providers": providers}
             resolved_device = "cuda"
+        elif req_device == "hybrid":
+            if "CUDAExecutionProvider" not in available_providers:
+                raise EngineError(
+                    "BACKEND_ERROR",
+                    "CUDAExecutionProvider is not available for hybrid (GPU encoder + CPU decoder) mode.",
+                )
+            cuda_sess_options = _make_sess_options(min(4, self._config.threads))
+            providers = [("CUDAExecutionProvider", cuda_provider_opts), "CPUExecutionProvider"]
+            asr_config = {"sess_options": cuda_sess_options, "providers": providers}
+            decoder_config = {
+                "sess_options": cpu_sess_options,
+                "providers": ["CPUExecutionProvider"],
+            }
+            resolved_device = "hybrid"
         else:  # auto
             if "CUDAExecutionProvider" in available_providers:
-                providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                cuda_sess_options = _make_sess_options(min(4, self._config.threads))
+                providers = [("CUDAExecutionProvider", cuda_provider_opts), "CPUExecutionProvider"]
+                asr_config = {"sess_options": cuda_sess_options, "providers": providers}
+                decoder_config = {"sess_options": cuda_sess_options, "providers": providers}
                 resolved_device = "cuda"
             else:
                 providers = ["CPUExecutionProvider"]
                 resolved_device = "cpu"
-
-        sess_options = ort.SessionOptions()
-        sess_options.intra_op_num_threads = self._config.threads
-        sess_options.inter_op_num_threads = 1
-        sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        sess_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        sess_options.log_severity_level = 3
 
         onnx_quant = self._spec.onnx_asr_quantization(self._config.quantization)
 
@@ -198,37 +256,65 @@ class InkwispEngine:
                 self._spec.onnx_asr_model_type,
                 path=model_dir,
                 quantization=onnx_quant,
-                sess_options=sess_options,
+                sess_options=cpu_sess_options,
                 providers=providers,
+                asr_config=asr_config,
+                decoder_config=decoder_config,
+                preprocessor_config=cpu_preproc_cfg,
+                resampler_config=cpu_resampler_cfg,
             )
         except Exception as exc:
             raise EngineError("BACKEND_ERROR", f"Failed to initialize ONNX ASR backend: {exc}") from exc
 
         load_ms = (time.perf_counter() - t0) * 1000.0
 
-        # Inspect actual active provider on the encoder session if exposed.
-        active_provider = providers[0]
+        # Inspect actual active providers on BOTH encoder and decoder sessions to prevent silent fallback.
         asr_obj = getattr(model, "asr", None)
-        for attr in ("_encoder", "_model", "encoder"):
-            sess = getattr(asr_obj, attr, None)
-            if sess is not None and hasattr(sess, "get_providers"):
-                actual = sess.get_providers()
-                if actual:
-                    active_provider = str(actual[0])
-                break
+        enc_sess = getattr(asr_obj, "_encoder", None)
+        dec_sess = getattr(asr_obj, "_decoder", None)
+        enc_provs = list(enc_sess.get_providers()) if enc_sess is not None and hasattr(enc_sess, "get_providers") else []
+        dec_provs = list(dec_sess.get_providers()) if dec_sess is not None and hasattr(dec_sess, "get_providers") else []
 
-        if req_device == "cuda" and active_provider != "CUDAExecutionProvider":
+        encoder_provider = str(enc_provs[0]) if enc_provs else "CPUExecutionProvider"
+        decoder_provider = str(dec_provs[0]) if dec_provs else encoder_provider
+
+        if req_device == "cuda" and (
+            encoder_provider != "CUDAExecutionProvider" or decoder_provider != "CUDAExecutionProvider"
+        ):
             del model
             gc.collect()
             raise EngineError(
                 "BACKEND_ERROR",
-                f"Requested CUDA execution but ONNX Runtime fell back to {active_provider}.",
+                f"Requested CUDA execution but active providers were encoder={encoder_provider}, "
+                f"decoder={decoder_provider}.",
             )
+        if req_device == "hybrid" and (
+            encoder_provider != "CUDAExecutionProvider" or decoder_provider != "CPUExecutionProvider"
+        ):
+            del model
+            gc.collect()
+            raise EngineError(
+                "BACKEND_ERROR",
+                f"Requested hybrid (CUDA encoder + CPU decoder) but active providers were "
+                f"encoder={encoder_provider}, decoder={decoder_provider}.",
+            )
+
+        if encoder_provider == decoder_provider:
+            active_provider = encoder_provider
+        else:
+            active_provider = f"{encoder_provider}+{decoder_provider}"
 
         self._model = model
         self._ts_model = None
-        self._active_device = "cuda" if active_provider == "CUDAExecutionProvider" else resolved_device
+        self._encoder_provider = encoder_provider
+        self._decoder_provider = decoder_provider
         self._active_provider = active_provider
+        if encoder_provider == "CUDAExecutionProvider" and decoder_provider == "CUDAExecutionProvider":
+            self._active_device = "cuda"
+        elif encoder_provider == "CUDAExecutionProvider" and decoder_provider == "CPUExecutionProvider":
+            self._active_device = "hybrid"
+        else:
+            self._active_device = resolved_device
         self._load_ms = round(load_ms, 2)
 
         warmup_ms = 0.0
@@ -268,6 +354,8 @@ class InkwispEngine:
             "model_revision": self._spec.revision,
             "device": self._active_device,
             "provider": self._active_provider,
+            "encoder_provider": self._encoder_provider,
+            "decoder_provider": self._decoder_provider,
             "quantization": self._config.quantization,
             "threads": self._config.threads,
             "load_ms": self._load_ms,
@@ -284,6 +372,8 @@ class InkwispEngine:
             "model_revision": self._spec.revision,
             "device": self._active_device,
             "provider": self._active_provider,
+            "encoder_provider": self._encoder_provider,
+            "decoder_provider": self._decoder_provider,
             "quantization": self._config.quantization,
             "rss_mb": get_process_rss_mb(),
             "requests_served": self._requests_served,

@@ -32,7 +32,7 @@ SUPPORTED_LANGUAGES: tuple[str, ...] = (
     "zh",
 )
 SUPPORTED_MODES: tuple[str, ...] = ("clean", "verbatim")
-SUPPORTED_DEVICES: tuple[str, ...] = ("cpu", "cuda", "auto")
+SUPPORTED_DEVICES: tuple[str, ...] = ("cpu", "cuda", "hybrid", "auto")
 SUPPORTED_QUANTIZATIONS: tuple[str, ...] = ("int8", "fp16", "fp32")
 SUPPORTED_PCM_FORMATS: tuple[str, ...] = ("s16le", "f32le")
 
@@ -106,8 +106,12 @@ class EngineConfig:
 
     def resolved(self) -> EngineConfig:
         device = self.device.strip().lower()
+        if device == "cuda-cpu":
+            device = "hybrid"
         if device not in SUPPORTED_DEVICES:
-            raise ValueError(f"Unsupported device '{self.device}'. Supported: cpu, cuda, auto.")
+            raise ValueError(
+                f"Unsupported device '{self.device}'. Supported: cpu, cuda, hybrid, auto."
+            )
         quantization = self.quantization.strip().lower()
         if quantization not in SUPPORTED_QUANTIZATIONS:
             raise ValueError(
