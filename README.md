@@ -23,47 +23,26 @@
 - **Always-copy with focus-confirmed safe paste**:
   - Every valid final dictation is copied to the clipboard.
   - Automatic paste runs only when live GNOME Shell compositor checks confirm the original focused window and editable control are unchanged (`Ctrl+V` for GUI fields, `Ctrl+Shift+V` for terminals such as Ptyxis, GNOME Console, Kitty, Alacritty, and Ghostty, never Enter).
-  - Missing, drifted, non-editable, or ambiguous targets (such as Chromium/Electron without Wayland IME) fall back to copy-only with zero synthetic keystrokes.
+  - Missing, drifted, non-editable, or ambiguous targets fall back to copy-only with zero synthetic keystrokes.
   - Screen lock and password/authentication prompts hard-cancel with zero clipboard write and zero paste.
-
-## Offline Privacy Guarantees
-
-- **Zero history and zero audio files**: no transcript database, no saved recordings, and redacted, zeroized RAM buffers for transcripts and PCM audio (`src/privacy.rs`).
-- **Strictly offline inference**: after explicit user-initiated SHA-256 verified model download, runtime inference enforces `HF_HUB_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, and disables ONNX Runtime telemetry.
-- **Microphone closed at rest**: PipeWire capture opens only while actively listening.
-- **Private local IPC and non-root install**: `0600` Unix domain socket (`$XDG_RUNTIME_DIR/inkwisp/control.sock`), zero TCP ports, zero `sudo`.
-
-## Measured CPU vs GPU Speed (Smoke Proof)
-
-Verified offline on a 3.505 s LibriSpeech `test-clean` clip (`ls_clean_00.wav`, 16 kHz mono, 0.0% WER across all runs) on AMD Ryzen AI 9 365 + NVIDIA GeForce RTX 4050 Laptop GPU (`CohereLabs/cohere-transcribe-2.0-nano`):
-
-| Runtime / Backend | Device & Quantization | Warm Inference | Speed | Memory | Details |
-| --- | --- | --- | --- | --- | --- |
-| `inkwisp-engine` (ONNX) | CPU INT8 (6T) | 227.1 ms median | 15.4x RT | 1223 MiB RSS, 0 MiB VRAM | [engine/SMOKE.md](engine/SMOKE.md) |
-| `inkwisp-engine` (ONNX) | RTX 4050 CUDA FP16 | 39.5 ms median | 88.8x RT | 2345 MiB RSS, 1260 MiB VRAM (0 MiB on exit) | [engine/SMOKE.md](engine/SMOKE.md) |
-| `transcribe.cpp` v0.6.0 (GGUF) | Vulkan RTX 4050 (`Q4_K_M` / `Q8_0`) | 24.2 - 26.6 ms | 132x - 145x RT | ~530 MiB RSS | [native/SMOKE.md](native/SMOKE.md) |
-| `transcribe.cpp` v0.6.0 (GGUF) | Vulkan Radeon 880M iGPU (`Q4_K_M` / `Q8_0`) | 48.4 - 53.2 ms | 66x - 72x RT | ~475 MiB RSS | [native/SMOKE.md](native/SMOKE.md) |
-| `transcribe.cpp` v0.6.0 (GGUF) | CPU AVX-512 (`Q4_K_M` / `Q8_0`) | 89.9 - 109.1 ms | 29x - 39x RT | 630 - 814 MiB RSS | [native/SMOKE.md](native/SMOKE.md) |
-
-See [docs/benchmarks.md](docs/benchmarks.md) for the full 40-clip multi-accent benchmark corpus, methodology, and power/telemetry caveats, and [hardware/README.md](hardware/README.md) for hardware acceleration probing.
 
 ## Quick Install (Per-User, No `sudo`)
 
-Works from both `bash` and `fish`:
+Works from both `fish` and `bash`. Recommended native Vulkan setup on this laptop (`Q4_K_M`, discrete GPU, English `clean` mode, no Python venv required):
 
 ```sh
-./install.sh
+./install.sh --backend native --device vulkan:dgpu --variant q4_k_m
 ```
 
-Common options:
+Clean per-user uninstall (preserves `~/.config/inkwisp/config.toml` and cached weights; see [docs/installation.md](docs/installation.md) for `--remove-models` and `--purge`):
 
 ```sh
-./install.sh --variant fp16 --cuda   # Optional CUDA FP16 runtime and weights
-./install.sh --skip-model-download   # Offline/CI staging without downloads
-./uninstall.sh                       # Clean per-user uninstall (preserves config and cached weights)
+./uninstall.sh
 ```
 
-On GNOME Shell on Wayland, log out and back in once after a first install so GNOME Shell loads `inkwisp-dock@inkwisp.app`. CLI commands work immediately:
+Other install targets: `./install.sh --backend native --device vulkan:igpu --variant q4_k_m` (integrated GPU), `./install.sh --backend native --device auto --variant q4_k_m` (automatic fallback `vulkan:dgpu -> cuda [when built] -> vulkan:igpu -> cpu`), or `./install.sh` (ONNX CPU `int8` default). Explicit `--device vulkan:dgpu` fails fast rather than falling back silently.
+
+**First-install GNOME Shell Wayland note**: GNOME Shell scans user extensions only at session start and cannot restart in place on Wayland. Log out and back in once after a first install so `inkwisp-dock@inkwisp.app` and native shortcuts activate automatically. CLI commands work immediately:
 
 ```sh
 inkwisp status
@@ -72,16 +51,48 @@ inkwisp toggle
 inkwisp transcribe-file clip.wav --json
 ```
 
-See [docs/installation.md](docs/installation.md) for all flags, update behavior, and full removal.
+## Measured Performance and Verification
 
-## Documentation and Proof
+Measured offline on AMD Ryzen AI 9 365 + NVIDIA GeForce RTX 4050 Laptop GPU running pinned `CohereLabs/cohere-transcribe-2.0-nano` across the 40-clip public corpus (`366.16 s`, `926` Open-ASR normalized reference words) and isolated headless GNOME Shell 51.2 full-stack QA (`17/17` checks PASS):
 
-- **Architecture and contracts**: [docs/architecture.md](docs/architecture.md) and [engine/PROTOCOL.md](engine/PROTOCOL.md)
-- **Installation and uninstall**: [docs/installation.md](docs/installation.md)
-- **Benchmarks and CPU vs GPU proof**: [docs/benchmarks.md](docs/benchmarks.md), [engine/SMOKE.md](engine/SMOKE.md), [native/SMOKE.md](native/SMOKE.md), and [hardware/README.md](hardware/README.md)
-- **Isolated desktop QA verification**: [docs/verification.md](docs/verification.md) and [qa/README.md](qa/README.md)
-- **Product scope and research**: [docs/product.md](docs/product.md) and [docs/research.md](docs/research.md)
-- **Visual assets**: [assets/previews/icon-sheet.png](assets/previews/icon-sheet.png) and [dock/previews/inkwisp-dock.png](dock/previews/inkwisp-dock.png)
+- **Short WAV-to-text vs full simulated UI release-to-paste**:
+  - **24.27 ms** median (`31.80 ms` p95) for short (`<4 s`) WAV-to-text via warm Rust daemon + CLI (`inkwisp transcribe-file`, covering CLI launch, Unix socket IPC, silence gating, and GPU inference; excludes mic capture and GUI paste). Across all 40 clips: **33.76 ms** warm p50 (`298.79 ms` p95, **138.4x** real-time), **1.94%** `open_asr` micro-WER in `clean` mode (`1.73%` in `verbatim`, `0.00%` WER loss vs `Q8_0` and `FP16`), `7.1 MiB` daemon RSS, `639 MiB` peak engine RSS, `447 MiB` peak GPU VRAM.
+  - **249.54 ms** median simulated release-to-paste (`144.69 - 249.78 ms` across warm runs 2-5; `258.78 ms` median clipboard upper bound via `5 ms` GTK4 buffer polling) in isolated headless GNOME Shell 51 full-stack E2E QA (includes PipeWire capture stop, daemon IPC, native Vulkan inference, clipboard write, and real GNOME Shell `Ctrl+V` paste).
+- **Cold startup matters**: warm-cache daemon cold start is **531.5 ms** (`450.1 ms` native worker ready). First-ever or fresh-cache NVIDIA Vulkan shader compilation adds multi-second startup and first-shape stalls (`1,954.7 ms` cold worker ready / `37.4x` RT in benchmark cold-cache run; `3,918.2 ms` cold start, `3,435.3 ms` run-1 release-to-paste, and `6,182.3 ms` on an uncached `13.16 s` hands-free clip in isolated fresh-cache QA) until cached by the Vulkan driver.
+- **Silence safety**: **0/3** hallucinated silence/low-noise clips (`0` words) across all gated daemon and worker runs (`1.18 ms` median gate in daemon E2E; verified in both benchmark and isolated app E2E QA).
+
+### 40-Clip Synchronous CPU vs GPU Comparison (`bench/results/summary.csv`)
+
+Every row below uses synchronous request-response timing (`wall_ms >= infer_ms` verified across all `520/520` clip rows; raw async CLI batch timings are excluded):
+
+| Regime / Backend | Device & Quantization (Mode) | Cold Ready | Warm p50 / p95 | Wall Speed | Open-ASR WER | Silence Halluc. | Peak RSS / VRAM |
+| --- | --- | ---: | ---: | ---: | ---: | :---: | ---: |
+| **Daemon CLI** Native (recommended) | RTX 4050 `vulkan:dgpu` `Q4_K_M` (`clean`) | 531.5 ms | **33.76 / 298.79 ms** | **138.4x RT** | 1.94% | 0/3 | 639 / 447 MiB |
+| Worker Native (`serve --stdio`) | RTX 4050 `vulkan:dgpu` `Q4_K_M` (`clean`) | 450.1 ms | 30.41 / 136.26 ms | 194.3x RT | 1.94% | 0/3 | 608 / 447 MiB |
+| Worker Native (`serve --stdio`) | RTX 4050 `vulkan:dgpu` `Q4_K_M` (`cold cache`) | 1,954.7 ms | 36.04 / 907.65 ms | 37.4x RT | 1.94% | 0/3 | 807 / 447 MiB |
+| Worker Native (`serve --stdio`) | Radeon 880M `vulkan:igpu` `Q4_K_M` (`clean`) | 545.5 ms | 70.39 / 282.06 ms | 91.1x RT | 1.94% | 0/3 | 590 / 82* MiB |
+| Worker Native (`serve --stdio`) | Ryzen AI 9 365 CPU `Q8_0` (`clean`) | 428.3 ms | 141.58 / 866.56 ms | 34.8x RT | 1.94% | 0/3 | 1,260 / 82* MiB |
+| Worker ONNX (`inkwisp-engine`) | RTX 4050 `cuda` `FP16` (`clean`) | 2,089.9 ms | 136.03 / 338.39 ms | 57.7x RT | 1.94% | 0/3 | 2,455 / 2,372 MiB |
+| Worker ONNX (`inkwisp-engine`) | CPU 6T `INT8` (`clean`) | 1,085.3 ms | 260.56 / 1,045.20 ms | 24.9x RT | 1.94% | 0/3 | 1,407 / 0 MiB |
+
+`*` Dual Vulkan+CUDA builds initialize an `82 MiB` CUDA probe context even on iGPU/CPU; building with `TRANSCRIBE_CUDA=OFF` removes it. AMD XDNA2 NPU (`/dev/accel/accel0`) is `kernel_only_blocked` non-root on this host; see [docs/acceleration.md](docs/acceleration.md). Automated QA uses isolated headless GNOME Shell 51 with simulated evdev and loopback audio; physical ASUS Copilot key hardware debounce and live microphone acoustics remain manual post-install checks ([docs/verification.md](docs/verification.md)).
+
+## Offline Privacy Guarantees
+
+- **Zero history and zero audio files**: no transcript database, no saved recordings, and redacted, zeroized RAM buffers for transcripts and PCM audio (`src/privacy.rs`).
+- **Strictly offline inference**: after explicit user-initiated SHA-256 verified model download, runtime inference enforces `HF_HUB_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, and disables ONNX Runtime telemetry.
+- **Microphone closed at rest**: PipeWire capture opens only while actively listening and closes immediately on release or cancel (`0` active streams verified in isolated E2E QA).
+- **Private local IPC and non-root install**: `0600` Unix domain socket (`$XDG_RUNTIME_DIR/inkwisp/control.sock`), zero TCP ports, zero `sudo`.
+
+## Documentation, Visuals, and Proof
+
+- **Validation roll-up**: [docs/validation.md](docs/validation.md)
+- **Benchmarks and raw CSV**: [docs/benchmarks.md](docs/benchmarks.md), [bench/results/summary.csv](bench/results/summary.csv), [native/SMOKE.md](native/SMOKE.md), and [engine/SMOKE.md](engine/SMOKE.md)
+- **Isolated desktop QA verification**: [docs/verification.md](docs/verification.md), [qa/results/final_app_e2e_native_vulkan_q4_k_m.json](qa/results/final_app_e2e_native_vulkan_q4_k_m.json), and [qa/README.md](qa/README.md)
+- **Hardware acceleration and NPU audit**: [docs/acceleration.md](docs/acceleration.md) and [hardware/README.md](hardware/README.md)
+- **Focus and paste safety**: [docs/focus.md](docs/focus.md)
+- **Installation, architecture, and protocols**: [docs/installation.md](docs/installation.md), [docs/architecture.md](docs/architecture.md), [native/README.md](native/README.md), and [engine/PROTOCOL.md](engine/PROTOCOL.md)
+- **UI and isolated E2E previews**: [dock/previews/inkwisp-dock.png](dock/previews/inkwisp-dock.png), [dock/previews/inkwisp-dock-headless-gnome51.png](dock/previews/inkwisp-dock-headless-gnome51.png), [assets/previews/inkwisp-preferences.png](assets/previews/inkwisp-preferences.png), [assets/previews/icon-sheet.png](assets/previews/icon-sheet.png), [qa/results/isolated_dock_listening.png](qa/results/isolated_dock_listening.png), and [qa/results/isolated_dock_pasted.png](qa/results/isolated_dock_pasted.png)
 
 ## Third-Party Upstream Components
 
