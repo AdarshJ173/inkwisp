@@ -289,10 +289,15 @@ assert_file "${XDG_DATA_HOME}/icons/hicolor/symbolic/apps/inkwisp-symbolic.svg"
 assert_file "${XDG_CONFIG_HOME}/fish/completions/inkwisp.fish"
 assert_file "${XDG_DATA_HOME}/bash-completion/completions/inkwisp"
 
-# Verify systemd unit avoids After/WantedBy cycle on graphical-session.target.
+# Verify systemd unit avoids After/WantedBy cycle on graphical-session.target
+# and enforces resilient graphical-session background restart policy.
 if grep -qE '^After=.*graphical-session\.target' "${XDG_CONFIG_HOME}/systemd/user/inkwisp.service"; then
   fail "inkwisp.service must not list graphical-session.target in After= when WantedBy=graphical-session.target"
 fi
+grep -qx 'PartOf=graphical-session.target' "${XDG_CONFIG_HOME}/systemd/user/inkwisp.service" || fail "inkwisp.service missing PartOf=graphical-session.target"
+grep -qx 'WantedBy=graphical-session.target' "${XDG_CONFIG_HOME}/systemd/user/inkwisp.service" || fail "inkwisp.service missing WantedBy=graphical-session.target"
+grep -qx 'Restart=always' "${XDG_CONFIG_HOME}/systemd/user/inkwisp.service" || fail "inkwisp.service missing Restart=always"
+grep -qx 'RestartSec=2' "${XDG_CONFIG_HOME}/systemd/user/inkwisp.service" || fail "inkwisp.service missing RestartSec=2"
 
 # Verify GNOME extension files, extra modules, prefs.js, and compiled schema.
 EXT_DEST="${XDG_DATA_HOME}/gnome-shell/extensions/${INKWISP_EXT_UUID}"
