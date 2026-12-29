@@ -9,7 +9,9 @@
 </p>
 
 <p align="center">
-  <img src="dock/previews/inkwisp-dock.png" alt="Inkwisp 6-state OLED halftone bottom dock preview" width="820">
+  <img src="dock/previews/inkwisp-dock.png" alt="Prior v1 Inkwisp bottom dock preview" width="820">
+  <br>
+  <sub>Prior v1 dock preview. v2 introduces the slim bottom tab with five white bars (fresh v2 isolated proof will be linked in <a href="docs/verification.md">docs/verification.md</a> once ready).</sub>
 </p>
 
 ## Controls and Delivery Safety
@@ -20,7 +22,8 @@
   - **Single short tap** and **held key repeat** are suppressed so accidental presses never trigger noise, empty transcripts, or restarts.
   - **`Escape`** cancels active listening immediately with zero clipboard write.
   - **`Super+Alt+V`** remains available as an optional keyboard shortcut in Preferences.
-- **Zero-footprint idle dock**:
+- **v2 slim bottom tab and zero-footprint idle**:
+  - Active dictation uses a slim bottom tab with five white bars.
   - Hidden by default while idle (`idle-visibility=hidden`): zero visible height and no clickable hit area until dictation starts (`subtle` resting notch remains optional in Preferences).
 - **Always-copy with focus-confirmed safe paste**:
   - Every valid final dictation is copied to the clipboard on release/finish.
@@ -44,7 +47,13 @@ Clean per-user uninstall (preserves `~/.config/inkwisp/config.toml` and cached w
 
 Other install targets: `./install.sh --backend native --device vulkan:igpu --variant q4_k_m` (integrated GPU), `./install.sh --backend native --device auto --variant q4_k_m` (automatic fallback `vulkan:dgpu -> cuda [when built] -> vulkan:igpu -> cpu`), or `./install.sh` (ONNX CPU `int8` default). Explicit `--device vulkan:dgpu` fails fast rather than falling back silently.
 
-**GNOME Shell Wayland reload note**: GNOME Shell scans user extensions only at session start and keeps already-loaded extension JavaScript in memory on Wayland. Log out and back in once after a first install or after updating `inkwisp-dock@inkwisp.app` so the updated dock UI and native shortcuts load. CLI commands work immediately:
+**GNOME Shell Wayland reload and v2 check**: GNOME Shell scans user extensions only at session start and keeps already-loaded extension JavaScript in memory on Wayland. After installing or upgrading `inkwisp-dock@inkwisp.app`, check which version GNOME Shell actually has loaded:
+
+```sh
+gnome-extensions info inkwisp-dock@inkwisp.app | rg 'Version:|State:'
+```
+
+Expected output for the v2 slim bottom tab is `Version: 2` and `State: ACTIVE`. If it still reads `Version: 1` after an upgrade, save your work and log out and back in once. Do not confuse `dock_connected: true` in `inkwisp status` with the fresh v2 UI, because an older in-memory v1 extension still connects over IPC until re-login. CLI commands work immediately:
 
 ```sh
 inkwisp status
@@ -58,7 +67,7 @@ inkwisp transcribe-file clip.wav --json
 
 ## Measured Performance and Verification
 
-Measured offline on AMD Ryzen AI 9 365 + NVIDIA GeForce RTX 4050 Laptop GPU running pinned `CohereLabs/cohere-transcribe-2.0-nano` across the 40-clip public corpus (`366.16 s`, `926` Open-ASR normalized reference words) and isolated headless GNOME Shell 51.2 full-stack QA (`17/17` checks PASS):
+Measured offline on AMD Ryzen AI 9 365 + NVIDIA GeForce RTX 4050 Laptop GPU running pinned `CohereLabs/cohere-transcribe-2.0-nano` across the 40-clip public corpus (`366.16 s`, `926` Open-ASR normalized reference words) and prior v1 isolated headless GNOME Shell 51.2 full-stack QA (`17/17` checks PASS; fresh v2 slim-tab isolated UI proof will be linked in [docs/verification.md](docs/verification.md) once ready):
 
 - **Short WAV-to-text vs full simulated UI release-to-paste**:
   - **24.27 ms** median (`31.80 ms` p95) for short (`<4 s`) WAV-to-text via warm Rust daemon + CLI (`inkwisp transcribe-file`, covering CLI launch, Unix socket IPC, silence gating, and GPU inference; excludes mic capture and GUI paste). Across all 40 clips: **33.76 ms** warm p50 (`298.79 ms` p95, **138.4x** real-time), **1.94%** `open_asr` micro-WER in `clean` mode (`1.73%` in `verbatim`, `0.00%` WER loss vs `Q8_0` and `FP16`), `7.1 MiB` daemon RSS, `639 MiB` peak engine RSS, `447 MiB` peak GPU VRAM.
@@ -93,11 +102,11 @@ Every row below uses synchronous request-response timing (`wall_ms >= infer_ms` 
 
 - **Validation roll-up**: [docs/validation.md](docs/validation.md)
 - **Benchmarks and raw CSV**: [docs/benchmarks.md](docs/benchmarks.md), [bench/results/summary.csv](bench/results/summary.csv), [native/SMOKE.md](native/SMOKE.md), and [engine/SMOKE.md](engine/SMOKE.md)
-- **Isolated desktop QA verification**: [docs/verification.md](docs/verification.md), [qa/results/final_app_e2e_native_vulkan_q4_k_m.json](qa/results/final_app_e2e_native_vulkan_q4_k_m.json), and [qa/README.md](qa/README.md)
+- **Isolated desktop QA verification**: [docs/verification.md](docs/verification.md) (historical v1 proofs preserved; fresh v2 slim-tab proof will be linked once ready), [qa/results/final_app_e2e_native_vulkan_q4_k_m.json](qa/results/final_app_e2e_native_vulkan_q4_k_m.json) (prior v1 dock release), and [qa/README.md](qa/README.md)
 - **Hardware acceleration and NPU audit**: [docs/acceleration.md](docs/acceleration.md) and [hardware/README.md](hardware/README.md)
 - **Focus and paste safety**: [docs/focus.md](docs/focus.md)
 - **Installation, architecture, and protocols**: [docs/installation.md](docs/installation.md), [docs/architecture.md](docs/architecture.md), [native/README.md](native/README.md), and [engine/PROTOCOL.md](engine/PROTOCOL.md)
-- **UI and isolated E2E previews**: [dock/previews/inkwisp-dock.png](dock/previews/inkwisp-dock.png), [dock/previews/inkwisp-dock-headless-gnome51.png](dock/previews/inkwisp-dock-headless-gnome51.png), [assets/previews/inkwisp-preferences.png](assets/previews/inkwisp-preferences.png), [assets/previews/icon-sheet.png](assets/previews/icon-sheet.png), [qa/results/isolated_dock_listening.png](qa/results/isolated_dock_listening.png), and [qa/results/isolated_dock_pasted.png](qa/results/isolated_dock_pasted.png)
+- **UI previews**: [assets/previews/inkwisp-preferences.png](assets/previews/inkwisp-preferences.png), [assets/previews/icon-sheet.png](assets/previews/icon-sheet.png); prior v1 dock visuals: [dock/previews/inkwisp-dock.png](dock/previews/inkwisp-dock.png), [dock/previews/inkwisp-dock-headless-gnome51.png](dock/previews/inkwisp-dock-headless-gnome51.png), [qa/results/isolated_dock_listening.png](qa/results/isolated_dock_listening.png), and [qa/results/isolated_dock_pasted.png](qa/results/isolated_dock_pasted.png)
 
 ## Third-Party Upstream Components
 

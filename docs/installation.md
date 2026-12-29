@@ -68,14 +68,21 @@ Primary control uses the physical Copilot key:
 - **Press and hold** to start listening immediately; **release** to finish and deliver (paste runs only on release).
 - **Double-tap** to start continuous hands-free dictation; **double-tap** again to finish and deliver.
 - Single short taps and key repeat are ignored so no noise or accidental shortcuts are sent.
-- While idle, the dock is hidden by default (`idle-visibility=hidden`, zero size and no click target until active; `subtle` remains optional in Preferences).
+- While idle, the v2 slim bottom tab (five white bars when active) is hidden by default (`idle-visibility=hidden`, zero size and no click target until active; `subtle` remains optional in Preferences).
 - Final transcriptions are always copied to the clipboard and pasted only when the original focused editable target is verified (otherwise copy-only).
 - `Super+Alt+V` remains available as an optional keyboard shortcut in Preferences.
 
 On GNOME Shell 51 (Wayland), GNOME Shell scans `~/.local/share/gnome-shell/extensions/` only when a session starts, and Wayland sessions cannot restart GNOME Shell in place. On a clean first install (or after updating an already-loaded extension):
 
 - `./install.sh` compiles the extension schema and safely adds `inkwisp-dock@inkwisp.app` to `org.gnome.shell enabled-extensions` without touching other extensions or safety settings.
-- No logout or shell restart is triggered automatically. Log out and back in once so GNOME Shell loads the new or updated `inkwisp-dock@inkwisp.app` code and native shortcuts.
+- No logout or shell restart is triggered automatically. Verify which extension version GNOME Shell actually has loaded:
+
+```sh
+gnome-extensions info inkwisp-dock@inkwisp.app | rg 'Version:|State:'
+```
+
+Expected output for the v2 slim bottom tab is `Version: 2` and `State: ACTIVE`. If it still reads `Version: 1` after an upgrade, save your work and log out and back in once so GNOME Shell loads the v2 UI and native shortcuts. Do not confuse `dock_connected: true` in `inkwisp status` with the fresh v2 UI, because an older in-memory v1 extension still reports `dock_connected: true` over IPC until re-login.
+
 - Until that login, the daemon and CLI work immediately (including allowlisted, zero-transcript `last_session` diagnostics):
 
 ```sh
@@ -93,7 +100,7 @@ Re-run `./install.sh` from an updated checkout:
 ./install.sh
 ```
 
-Updates atomically replace the binary, sync the selected engine worker, recompile the GNOME extension bundle and schema, restart `inkwisp.service` if active, and preserve `~/.config/inkwisp/config.toml` and cached models untouched. Pass `--reconfigure` when switching backends, devices, or quantizations so `[engine]` in `config.toml` updates to match the new installation while keeping all other settings intact. On Wayland, GNOME Shell keeps already-loaded extension JavaScript in memory until your next login.
+Updates atomically replace the binary, sync the selected engine worker, recompile the GNOME extension bundle and schema, restart `inkwisp.service` if active, and preserve `~/.config/inkwisp/config.toml` and cached models untouched. Pass `--reconfigure` when switching backends, devices, or quantizations so `[engine]` in `config.toml` updates to match the new installation while keeping all other settings intact. On Wayland, GNOME Shell keeps already-loaded extension JavaScript in memory until your next login; confirm `Version: 2` and `State: ACTIVE` with `gnome-extensions info inkwisp-dock@inkwisp.app | rg 'Version:|State:'` (if `Version: 1`, save work and log out and back in once).
 
 ## Uninstalling
 
