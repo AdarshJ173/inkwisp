@@ -9,7 +9,9 @@ use inkwisp::audio::{AudioCaptureBackend, AudioError, CaptureGuard};
 use inkwisp::config::Config;
 use inkwisp::daemon::DaemonRuntime;
 use inkwisp::ipc::InstanceLock;
-use inkwisp::protocol::{CommandReply, DaemonEvent, DeliverAction, DockState, PasteChord};
+use inkwisp::protocol::{
+    CommandReply, DaemonEvent, DeliverAction, DockState, LastSessionOutcome, PasteChord,
+};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -1268,6 +1270,201 @@ async fn stop_synchronously_closing_pcm_sender_delivers_and_midstream_drop_still
         0,
         "active capture count must be 0 after midstream disconnect"
     );
+
+    let st_disc = send_cli_req(&h.sock_path, r#"{"op":"status"}"#)
+        .await
+        .status
+        .expect("status after disconnect");
+    assert_eq!(st_disc.state, DockState::Idle);
+    assert_eq!(
+        st_disc.last_session.as_ref().map(|l| (l.session_id, l.outcome)),
+        Some((2, LastSessionOutcome::AudioStreamDisconnected))
+    );
+
+    shutdown_daemon(&h.sock_path, handle).await;
+}
+
+/// Mock audio backend that switches between non-silent speech-like frames and all-zero digital silence.
+struct SwitchableSilenceAudioBackend {
+    active: Arc<AtomicUsize>,
+    digital_silence: Arc<AtomicBool>,
+}
+
+impl SwitchableSilenceAudioBackend {
+    fn new() -> (Arc<Self>, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let active = Arc::new(AtomicUsize::new(0));
+        let digital_silence = Arc::new(AtomicBool::new(false));
+        let b = Arc::new(Self {
+            active: Arc::clone(&active),
+            digital_silence: Arc::clone(&digital_silence),
+        });
+        (b, active, digital_silence)
+    }
+}
+
+impl AudioCaptureBackend for SwitchableSilenceAudioBackend {
+    fn start_capture(&self, pcm_tx: mpsc::Sender<Vec<i16>>) -> Result<CaptureGuard, AudioError> {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_bg = Arc::clone(&stopped);
+        let active_guard = Arc::clone(&self.active);
+        let silent = self.digital_silence.load(Ordering::Acquire);
+
+        let join_handle = std::sync::Mutex::new(Some(std::thread::spawn(move || {
+            let frame = if silent {
+                vec![0i16; 320]
+            } else {
+                synthetic_speech_frame(320)
+            };
+            while !stopped_bg.load(Ordering::Acquire) {
+                if pcm_tx.blocking_send(frame.clone()).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(pcm_tx);
+        })));
+
+        Ok(CaptureGuard::new(Box::new(move || {
+            if !stopped.swap(true, Ordering::SeqCst) {
+                if let Some(h) = join_handle.lock().unwrap().take() {
+                    let _ = h.join();
+                }
+                active_guard.fetch_sub(1, Ordering::SeqCst);
+            }
+        })))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_recognition_and_digital_silence_emit_visible_error_and_persist_last_session() {
+    // Worker returns empty string ("") to simulate released utterance with no recognized speech.
+    let h = TempHarness::new("empty_recog", 10, "");
+    let mut cfg = h.base_config();
+    cfg.audio.speech_rms_threshold = 0.005;
+    cfg.delivery.auto_idle_ms = 120;
+
+    let (backend, active, digital_silence) = SwitchableSilenceAudioBackend::new();
+    let rt = DaemonRuntime::new(
+        cfg,
+        h.config_path.clone(),
+        h.sock_path.clone(),
+        backend,
+    );
+    let lp = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lp, true).await });
+    wait_for_socket(&h.sock_path).await;
+
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+
+    // Session 1: non-silent audio -> empty ASR result => Error(no_speech_recognized) -> auto-idle.
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":51,"app_id":"org.gnome.TextEditor","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:51","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(160)).await;
+    dock.send_raw(
+        r#"{"op":"stop","focus":{"window_id":51,"app_id":"org.gnome.TextEditor","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:51","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+
+    let mut saw_no_speech_err = false;
+    let mut saw_idle_1 = false;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !saw_idle_1 && Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(200)).await {
+            match ev {
+                DaemonEvent::Deliver { .. } => {
+                    panic!("empty recognition must NEVER emit Deliver or write clipboard");
+                }
+                DaemonEvent::State {
+                    state: DockState::Error,
+                    detail,
+                    ..
+                } if detail.as_deref() == Some("no_speech_recognized") => {
+                    saw_no_speech_err = true;
+                }
+                DaemonEvent::State {
+                    state: DockState::Idle,
+                    ..
+                } if saw_no_speech_err => {
+                    saw_idle_1 = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_no_speech_err, "must emit visible Error(no_speech_recognized)");
+    assert!(saw_idle_1, "must auto-clear back to Idle");
+
+    let st1 = send_cli_req(&h.sock_path, r#"{"op":"status"}"#)
+        .await
+        .status
+        .expect("status 1");
+    assert_eq!(st1.state, DockState::Idle);
+    assert_eq!(st1.sessions_completed, 0);
+    let ls1 = st1
+        .last_session
+        .expect("last_session must persist after auto-idle");
+    assert_eq!(ls1.session_id, 1);
+    assert_eq!(ls1.outcome, LastSessionOutcome::NoSpeechRecognized);
+    assert!(
+        ls1.recording_ms >= 80,
+        "recording_ms should reflect capture hold duration, got {}",
+        ls1.recording_ms
+    );
+
+    // Session 2: digital silence (all-zero mic) => preserves Error(microphone_silent) -> auto-idle.
+    digital_silence.store(true, Ordering::Release);
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":51,"app_id":"org.gnome.TextEditor","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:51","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(140)).await;
+    dock.send_raw(
+        r#"{"op":"stop","focus":{"window_id":51,"app_id":"org.gnome.TextEditor","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:51","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+
+    let mut saw_mic_silent_err = false;
+    let mut saw_idle_2 = false;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !saw_idle_2 && Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(200)).await {
+            match ev {
+                DaemonEvent::Deliver { .. } => {
+                    panic!("digital silence must NEVER emit Deliver");
+                }
+                DaemonEvent::State {
+                    state: DockState::Error,
+                    detail,
+                    ..
+                } if detail.as_deref() == Some("microphone_silent") => {
+                    saw_mic_silent_err = true;
+                }
+                DaemonEvent::State {
+                    state: DockState::Idle,
+                    ..
+                } if saw_mic_silent_err => {
+                    saw_idle_2 = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_mic_silent_err, "must preserve Error(microphone_silent)");
+    assert!(saw_idle_2, "must auto-clear back to Idle");
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+
+    let st2 = send_cli_req(&h.sock_path, r#"{"op":"status"}"#)
+        .await
+        .status
+        .expect("status 2");
+    assert_eq!(st2.state, DockState::Idle);
+    let ls2 = st2.last_session.expect("last_session 2");
+    assert_eq!(ls2.session_id, 2);
+    assert_eq!(ls2.outcome, LastSessionOutcome::MicrophoneSilent);
+    assert!(ls2.recording_ms >= 60);
 
     shutdown_daemon(&h.sock_path, handle).await;
 }

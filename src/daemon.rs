@@ -641,7 +641,7 @@ impl DaemonRuntime {
     }
 
     async fn build_status_snapshot(&self) -> DaemonStatusSnapshot {
-        let (state, session_id, engine_ready, dock_connected, sessions_completed) = {
+        let (state, session_id, engine_ready, dock_connected, sessions_completed, last_session) = {
             let c = self.coordinator.lock().await;
             (
                 c.state(),
@@ -649,6 +649,7 @@ impl DaemonRuntime {
                 c.engine_ready(),
                 c.dock_connected(),
                 c.sessions_completed(),
+                c.last_session(),
             )
         };
         let eng_info = self.engine.info().await;
@@ -673,6 +674,7 @@ impl DaemonRuntime {
             daemon_rss_kb: read_self_rss_kb(),
             engine_rss_kb: self.engine.engine_rss_kb().await,
             sessions_completed,
+            last_session,
         }
     }
 

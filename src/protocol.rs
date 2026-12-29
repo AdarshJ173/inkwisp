@@ -416,6 +416,85 @@ pub struct CommandReply {
     pub transcription: Option<OfflineTranscribeReport>,
 }
 
+/// Strictly allowlisted outcome codes for the in-memory `last_session` status summary.
+/// Never carries transcripts, audio, window titles, app IDs, or arbitrary error strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LastSessionOutcome {
+    Pasted,
+    Copied,
+    NoSpeechRecognized,
+    MicrophoneSilent,
+    Cancelled,
+    ShortTap,
+    ScreenLocked,
+    SensitiveFocus,
+    AudioCaptureFailed,
+    AudioStreamDisconnected,
+    AsrFailed,
+    DeliveryTimeout,
+    DeliveryFailed,
+    Error,
+}
+
+impl LastSessionOutcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pasted => "pasted",
+            Self::Copied => "copied",
+            Self::NoSpeechRecognized => "no_speech_recognized",
+            Self::MicrophoneSilent => "microphone_silent",
+            Self::Cancelled => "cancelled",
+            Self::ShortTap => "short_tap",
+            Self::ScreenLocked => "screen_locked",
+            Self::SensitiveFocus => "sensitive_focus",
+            Self::AudioCaptureFailed => "audio_capture_failed",
+            Self::AudioStreamDisconnected => "audio_stream_disconnected",
+            Self::AsrFailed => "asr_failed",
+            Self::DeliveryTimeout => "delivery_timeout",
+            Self::DeliveryFailed => "delivery_failed",
+            Self::Error => "error",
+        }
+    }
+
+    /// Map a terminal dock state and optional internal detail code onto the closed allowlist.
+    /// Arbitrary or unknown strings are never passed through.
+    pub fn from_state_and_detail(state: DockState, detail: Option<&str>) -> Self {
+        match state {
+            DockState::Pasted => Self::Pasted,
+            DockState::Copied => Self::Copied,
+            DockState::Cancelled => match detail {
+                Some("short_tap") => Self::ShortTap,
+                Some("screen_locked" | "cancelled_screen_locked") => Self::ScreenLocked,
+                Some("sensitive_focus" | "sensitive_window" | "cancelled_sensitive") => {
+                    Self::SensitiveFocus
+                }
+                _ => Self::Cancelled,
+            },
+            DockState::Error => match detail {
+                Some("no_speech_recognized") => Self::NoSpeechRecognized,
+                Some("microphone_silent") => Self::MicrophoneSilent,
+                Some("audio_capture_failed") => Self::AudioCaptureFailed,
+                Some("audio_stream_disconnected") => Self::AudioStreamDisconnected,
+                Some("asr_failed") => Self::AsrFailed,
+                Some("delivery_timeout") => Self::DeliveryTimeout,
+                Some("delivery_failed" | "clipboard_failed") => Self::DeliveryFailed,
+                _ => Self::Error,
+            },
+            DockState::Idle | DockState::Listening | DockState::Transcribing => Self::Error,
+        }
+    }
+}
+
+/// Minimal privacy-safe in-memory summary of the most recently finished session,
+/// retained after auto-idle so `inkwisp status --json` shows what happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastSessionSummary {
+    pub session_id: u64,
+    pub outcome: LastSessionOutcome,
+    pub recording_ms: u64,
+}
+
 /// Detailed daemon status returned by `inkwisp status --json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatusSnapshot {
@@ -439,6 +518,8 @@ pub struct DaemonStatusSnapshot {
     pub daemon_rss_kb: Option<u64>,
     pub engine_rss_kb: Option<u64>,
     pub sessions_completed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_session: Option<LastSessionSummary>,
 }
 
 /// Structured timing/accuracy report for `inkwisp transcribe-file --json`.
@@ -719,6 +800,48 @@ mod tests {
         let f2 = r2.extract_focus_update().expect("extract nested");
         assert_eq!(f2.window_id, 99);
         assert!(f2.screen_locked);
+    }
+
+    #[test]
+    fn last_session_outcome_strictly_allowlists_and_never_passes_arbitrary_strings() {
+        assert_eq!(
+            LastSessionOutcome::from_state_and_detail(
+                DockState::Error,
+                Some("no_speech_recognized")
+            ),
+            LastSessionOutcome::NoSpeechRecognized
+        );
+        assert_eq!(
+            LastSessionOutcome::from_state_and_detail(
+                DockState::Error,
+                Some("microphone_silent")
+            ),
+            LastSessionOutcome::MicrophoneSilent
+        );
+        assert_eq!(
+            LastSessionOutcome::from_state_and_detail(
+                DockState::Error,
+                Some("arbitrary secret error /home/user/foo")
+            ),
+            LastSessionOutcome::Error
+        );
+        assert_eq!(
+            LastSessionOutcome::from_state_and_detail(
+                DockState::Cancelled,
+                Some("arbitrary cancel reason")
+            ),
+            LastSessionOutcome::Cancelled
+        );
+        let summary = LastSessionSummary {
+            session_id: 3,
+            outcome: LastSessionOutcome::NoSpeechRecognized,
+            recording_ms: 4120,
+        };
+        let wire = serde_json::to_string(&summary).expect("serialize last_session");
+        assert_eq!(
+            wire,
+            r#"{"session_id":3,"outcome":"no_speech_recognized","recording_ms":4120}"#
+        );
     }
 
     #[test]

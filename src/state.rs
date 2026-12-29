@@ -5,7 +5,9 @@
 
 use crate::config::Config;
 use crate::privacy::SensitiveText;
-use crate::protocol::{DeliverAction, DockState, FocusSnapshot, PasteChord};
+use crate::protocol::{
+    DeliverAction, DockState, FocusSnapshot, LastSessionOutcome, LastSessionSummary, PasteChord,
+};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -63,6 +65,7 @@ pub struct Coordinator {
     state: DockState,
     session_id: u64,
     active_started_at: Option<Instant>,
+    active_recording_ms: Option<u64>,
     last_hotkey_toggle_at: Option<Instant>,
     start_focus: Option<FocusSnapshot>,
     latest_focus: Option<FocusSnapshot>,
@@ -71,6 +74,7 @@ pub struct Coordinator {
     dock_can_deliver: bool,
     engine_ready: bool,
     sessions_completed: u64,
+    last_session: Option<LastSessionSummary>,
     cancelled_sessions: VecDeque<u64>,
     debounce: Duration,
     auto_idle_ms: u64,
@@ -83,6 +87,7 @@ impl Coordinator {
             state: DockState::Idle,
             session_id: 0,
             active_started_at: None,
+            active_recording_ms: None,
             last_hotkey_toggle_at: None,
             start_focus: None,
             latest_focus: None,
@@ -91,6 +96,7 @@ impl Coordinator {
             dock_can_deliver: false,
             engine_ready: false,
             sessions_completed: 0,
+            last_session: None,
             cancelled_sessions: VecDeque::with_capacity(MAX_REMEMBERED_CANCELLED),
             debounce: Duration::from_millis(config.delivery.debounce_ms),
             auto_idle_ms: config.delivery.auto_idle_ms,
@@ -144,6 +150,10 @@ impl Coordinator {
 
     pub fn sessions_completed(&self) -> u64 {
         self.sessions_completed
+    }
+
+    pub fn last_session(&self) -> Option<LastSessionSummary> {
+        self.last_session.clone()
     }
 
     pub fn is_screen_locked(&self) -> bool {
@@ -248,6 +258,7 @@ impl Coordinator {
         self.session_id = self.session_id.saturating_add(1);
         self.state = DockState::Listening;
         self.active_started_at = Some(now);
+        self.active_recording_ms = None;
         self.start_focus = self.latest_focus.clone();
 
         let (target_app, is_terminal) = self.target_info(config);
@@ -281,18 +292,27 @@ impl Coordinator {
         }
 
         // If screen locked or entered sensitive focus right as stop fired, cancel completely!
-        if self.dbus_screen_locked
+        let locked = self.dbus_screen_locked
             || self
                 .latest_focus
                 .as_ref()
-                .map(|f| f.screen_locked || self.is_focus_sensitive(f, config))
-                .unwrap_or(false)
-        {
+                .map(|f| f.screen_locked)
+                .unwrap_or(false);
+        if locked {
             return self.handle_cancel(now, Some(self.session_id), "screen_locked", config);
+        }
+        if self
+            .latest_focus
+            .as_ref()
+            .map(|f| self.is_focus_sensitive(f, config))
+            .unwrap_or(false)
+        {
+            return self.handle_cancel(now, Some(self.session_id), "sensitive_focus", config);
         }
 
         self.state = DockState::Transcribing;
         let elapsed_ms = self.elapsed_ms(now);
+        self.active_recording_ms = Some(elapsed_ms);
         let (target_app, is_terminal) = self.target_info(config);
 
         vec![
@@ -331,9 +351,18 @@ impl Coordinator {
         let sid = self.session_id;
         let was_listening = self.state == DockState::Listening;
         let elapsed_ms = self.elapsed_ms(now);
+        let recording_ms = self.active_recording_ms.take().unwrap_or(elapsed_ms);
         let (target_app, is_terminal) = self.target_info(config);
 
         self.mark_cancelled(sid);
+        self.last_session = Some(LastSessionSummary {
+            session_id: sid,
+            outcome: LastSessionOutcome::from_state_and_detail(
+                DockState::Cancelled,
+                Some(reason),
+            ),
+            recording_ms,
+        });
         self.state = DockState::Cancelled;
         self.active_started_at = None;
         self.start_focus = None;
@@ -435,14 +464,16 @@ impl Coordinator {
             };
         }
 
-        // 4. Empty or muted-microphone utterance.
+        // 4. Empty or muted-microphone utterance (non-cancelled, unlocked, non-sensitive).
         if text.is_empty() {
             let detail = if digital_silence {
-                Some("microphone_silent".to_string())
+                "microphone_silent".to_string()
             } else {
-                None
+                "no_speech_recognized".to_string()
             };
-            return DeliveryDecision::Empty { detail };
+            return DeliveryDecision::Empty {
+                detail: Some(detail),
+            };
         }
 
         // 5. Trusted GNOME Shell dock delivery with strict focus + editable-field check.
@@ -537,10 +568,24 @@ impl Coordinator {
         }
 
         let elapsed_ms = self.elapsed_ms(now);
+        let recording_ms = self.active_recording_ms.take().unwrap_or(elapsed_ms);
         let (target_app, is_terminal) = self.target_info(config);
 
         if matches!(final_state, DockState::Pasted | DockState::Copied) {
             self.sessions_completed = self.sessions_completed.saturating_add(1);
+        }
+        if final_state == DockState::Cancelled {
+            self.mark_cancelled(session_id);
+        }
+        if final_state != DockState::Idle {
+            self.last_session = Some(LastSessionSummary {
+                session_id,
+                outcome: LastSessionOutcome::from_state_and_detail(
+                    final_state,
+                    detail.as_deref(),
+                ),
+                recording_ms,
+            });
         }
 
         self.state = final_state;
@@ -841,6 +886,150 @@ mod tests {
                 expected_window_id: 0,
                 paste_chord: PasteChord::CtrlV,
             }
+        );
+    }
+
+    #[test]
+    fn empty_recognition_distinguishes_no_speech_recognized_from_microphone_silent() {
+        let cfg = Config::default();
+        let mut c = Coordinator::new(&cfg);
+        c.set_dock_status(true, true);
+        let t0 = Instant::now();
+
+        // Session 1: non-silent audio -> empty ASR result => no_speech_recognized (not silent Idle).
+        c.handle_start(t0, Some(editor_focus(700)), &cfg);
+        c.handle_stop(t0 + Duration::from_millis(2400), None, &cfg);
+        let empty = sanitize_transcript("");
+        let d1 = c.evaluate_delivery(1, &empty, false, false, &cfg);
+        assert_eq!(
+            d1,
+            DeliveryDecision::Empty {
+                detail: Some("no_speech_recognized".to_string()),
+            }
+        );
+        let eff1 = c.handle_outcome(
+            t0 + Duration::from_millis(2750),
+            1,
+            DockState::Error,
+            Some("no_speech_recognized".to_string()),
+            &cfg,
+        );
+        assert!(eff1.iter().any(|e| matches!(
+            e,
+            Effect::BroadcastState {
+                session_id: 1,
+                state: DockState::Error,
+                detail: Some(d),
+                ..
+            } if d == "no_speech_recognized"
+        )));
+        assert!(eff1.iter().any(|e| matches!(
+            e,
+            Effect::ScheduleAutoIdle { session_id: 1, .. }
+        )));
+        // After auto-idle, state returns to Idle while last_session persists with exact recording_ms.
+        let idle_eff = c.handle_auto_idle(1);
+        assert!(idle_eff.iter().any(|e| matches!(
+            e,
+            Effect::BroadcastState {
+                session_id: 1,
+                state: DockState::Idle,
+                ..
+            }
+        )));
+        assert_eq!(c.state(), DockState::Idle);
+        assert_eq!(c.sessions_completed(), 0);
+        assert_eq!(
+            c.last_session(),
+            Some(LastSessionSummary {
+                session_id: 1,
+                outcome: LastSessionOutcome::NoSpeechRecognized,
+                recording_ms: 2400,
+            })
+        );
+
+        // Session 2: digital silence (all-zero mic) preserves microphone_silent distinction.
+        let t1 = t0 + Duration::from_secs(5);
+        c.handle_start(t1, Some(editor_focus(700)), &cfg);
+        c.handle_stop(t1 + Duration::from_millis(1800), None, &cfg);
+        let d2 = c.evaluate_delivery(2, &empty, true, false, &cfg);
+        assert_eq!(
+            d2,
+            DeliveryDecision::Empty {
+                detail: Some("microphone_silent".to_string()),
+            }
+        );
+        c.handle_outcome(
+            t1 + Duration::from_millis(1900),
+            2,
+            DockState::Error,
+            Some("microphone_silent".to_string()),
+            &cfg,
+        );
+        c.handle_auto_idle(2);
+        assert_eq!(
+            c.last_session(),
+            Some(LastSessionSummary {
+                session_id: 2,
+                outcome: LastSessionOutcome::MicrophoneSilent,
+                recording_ms: 1800,
+            })
+        );
+    }
+
+    #[test]
+    fn locked_or_cancelled_empty_utterance_never_emits_no_speech_recognized() {
+        let cfg = Config::default();
+        let mut c = Coordinator::new(&cfg);
+        c.set_dock_status(true, true);
+        let t0 = Instant::now();
+        let empty = sanitize_transcript("");
+
+        // Screen lock arriving before evaluation must cancel, NEVER emit no_speech_recognized.
+        c.handle_start(t0, Some(editor_focus(800)), &cfg);
+        c.handle_stop(t0 + Duration::from_millis(1000), None, &cfg);
+        let locked_dec = c.evaluate_delivery(1, &empty, false, true, &cfg);
+        assert_eq!(
+            locked_dec,
+            DeliveryDecision::DropCancelled {
+                reason: "screen_locked".to_string(),
+            }
+        );
+        c.handle_outcome(
+            t0 + Duration::from_millis(1100),
+            1,
+            DockState::Cancelled,
+            Some("screen_locked".to_string()),
+            &cfg,
+        );
+        c.handle_auto_idle(1);
+        assert_eq!(
+            c.last_session(),
+            Some(LastSessionSummary {
+                session_id: 1,
+                outcome: LastSessionOutcome::ScreenLocked,
+                recording_ms: 1000,
+            })
+        );
+
+        // Explicit short-tap cancel records ShortTap and stale evaluation stays cancelled.
+        let t1 = t0 + Duration::from_secs(3);
+        c.handle_start(t1, Some(editor_focus(800)), &cfg);
+        c.handle_cancel(t1 + Duration::from_millis(90), Some(2), "short_tap", &cfg);
+        assert_eq!(
+            c.evaluate_delivery(2, &empty, false, false, &cfg),
+            DeliveryDecision::DropCancelled {
+                reason: "stale_session".to_string(),
+            }
+        );
+        c.handle_auto_idle(2);
+        assert_eq!(
+            c.last_session(),
+            Some(LastSessionSummary {
+                session_id: 2,
+                outcome: LastSessionOutcome::ShortTap,
+                recording_ms: 90,
+            })
         );
     }
 }
