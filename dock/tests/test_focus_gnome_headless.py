@@ -207,6 +207,14 @@ class SameWinApp(Gtk.Application):
             win.present()
             self.entry_a.grab_focus()
             self.active_widget = "entry_a"
+        elif MODE == "vte":
+            gi.require_version("Vte", "3.91")
+            from gi.repository import Vte
+            term = Vte.Terminal()
+            win.set_child(term)
+            win.present()
+            term.grab_focus()
+            self.active_widget = "vte_terminal"
         else:
             tv = Gtk.TextView()
             tv.set_editable(False)
@@ -334,7 +342,53 @@ def run_suite() -> None:
                 "pasteChord": "ctrl_v",
                 "reason": None,
             }, ver_edit
-            print(f"  PASS  [1] GTK4 editable Gtk.TextView -> confirmed ctrl_v (target_key={snap_edit['target_key']})")
+
+            # 1b. Stability check: target_key must NOT drift while sitting idle in same editable field
+            time.sleep(1.2)
+            snap_edit_later = probe_call(sock_path, {"op": "snapshot"})["snapshot"]
+            assert snap_edit_later["target_key"] == snap_edit["target_key"], (
+                f"Spurious target_key drift while idle: {snap_edit['target_key']} -> {snap_edit_later['target_key']}"
+            )
+            ver_edit_later = probe_call(
+                sock_path, {"op": "verify", "expected": snap_edit}
+            )["decision"]
+            assert ver_edit_later["allowPaste"] is True, ver_edit_later
+            print(f"  PASS  [1] GTK4 editable Gtk.TextView -> confirmed ctrl_v & stable over 1.2s (target_key={snap_edit['target_key']})")
+
+            # 1c. Overview open above editable window -> must NOT attribute focus to background window
+            sess.run_cmd(
+                [
+                    "gdbus", "call", "--session",
+                    "--dest", "org.gnome.Shell",
+                    "--object-path", "/org/gnome/Shell",
+                    "--method", "org.freedesktop.DBus.Properties.Set",
+                    "org.gnome.Shell", "OverviewActive", "<true>",
+                ],
+                timeout_s=3.0,
+            )
+            snap_ov = wait_for_snapshot(
+                sock_path,
+                lambda s: s.get("window_id") == 0 and s.get("is_editable") is False,
+                "Overview active blocks background editable attribution",
+            )
+            ver_ov = probe_call(sock_path, {"op": "verify", "expected": snap_edit})["decision"]
+            assert ver_ov == {
+                "allowClipboard": True,
+                "allowPaste": False,
+                "pasteChord": "none",
+                "reason": "no_focused_window",
+            }, ver_ov
+            sess.run_cmd(
+                [
+                    "gdbus", "call", "--session",
+                    "--dest", "org.gnome.Shell",
+                    "--object-path", "/org/gnome/Shell",
+                    "--method", "org.freedesktop.DBus.Properties.Set",
+                    "org.gnome.Shell", "OverviewActive", "<false>",
+                ],
+                timeout_s=3.0,
+            )
+            print("  PASS  [1b] GNOME Shell Overview open -> blocks background window paste (copy-only)")
 
             # 2. Non-editable GTK4 Label
             h_ro = sess.launch_dummy_target(mode="readonly")
@@ -520,10 +574,30 @@ def run_suite() -> None:
             p_rotv.terminate()
             p_rotv.wait(timeout=3)
 
+        # 7b. Real GTK4 Vte.Terminal widget (exact Ptyxis widget, with neutral app_id!)
+        vte_state = sess.root / "run" / "same-win-vte.json"
+        p_vte = sess._spawn(
+            ["python3", str(same_script), str(vte_state), "vte"],
+            "same-win-vte.log",
+        )
+        try:
+            snap_vte = wait_for_snapshot(
+                sock_path,
+                lambda s: s.get("app_id") == "app.inkwisp.QaSameWindow" and s.get("is_editable") is True,
+                "real Vte.Terminal widget confirmed editable",
+            )
+            assert snap_vte["is_editable"] is True, snap_vte
+            assert snap_vte["is_terminal"] is True, f"Expected Vte.Terminal to report TERMINAL purpose: {snap_vte}"
+            assert snap_vte["paste_chord"] == "ctrl_shift_v", snap_vte
+            print(f"  PASS  [7b] Real GTK4 Vte.Terminal (neutral app_id) -> confirmed terminal ctrl_shift_v (target_key={snap_vte['target_key']})")
+        finally:
+            p_vte.terminate()
+            p_vte.wait(timeout=3)
+
         sess.assert_host_dconf_untouched()
         print("  PASS  [8] Host dconf untouched (zero live desktop mutations)")
 
-    print("\nAll 8 headless GNOME Shell 51 live focus.js qualification checks PASSED.")
+    print("\nAll headless GNOME Shell 51 live focus.js qualification checks PASSED.")
 
 
 if __name__ == "__main__":
