@@ -8,8 +8,8 @@
  *   - Screen locked or sensitive window -> cancel completely (zero clipboard write, zero paste)
  *   - Waits briefly if physical hotkey modifiers (Super/Shift/Alt/Ctrl) are still held
  *     before emitting paste chord; falls back safely to copy-only if modifiers stay held
- *   - Pluggable `focusProvider` allows focus_engineer's focus.js to take full ownership of
- *     confirmed-editable focus verification without clobbering files
+ *   - Uses `focus.js` (`focusProvider`) for fail-closed editable-target classification and
+ *     same-window `target_key` verification before any clipboard/paste delivery
  */
 
 import Clutter from 'gi://Clutter';
@@ -160,7 +160,7 @@ export class InkwispBridge {
     }
 
     /**
-     * Capture fresh focus snapshot (delegates to focus_engineer's focusProvider when wired).
+     * Capture fresh focus snapshot via the active focus classifier (`focus.js`).
      */
     captureFocusSnapshot() {
         const locked = this.isScreenLocked();
@@ -491,8 +491,7 @@ export class InkwispBridge {
                         this._disconnectStream(true);
                         return;
                     }
-                    const chunk = this._decoder.decode(gbytes.toArray(), { stream: true });
-                    const { messages, errors } = this._framer.push(chunk);
+                    const { messages, errors } = this._framer.pushBytes(gbytes.toArray(), this._decoder);
                     if (errors.length > 0) {
                         // Never log raw frame text
                         console.warn(`Inkwisp Dock: protocol frame warning (${errors.join(',')})`);
@@ -502,8 +501,10 @@ export class InkwispBridge {
 
                     this._readNextChunk();
                 } catch (e) {
-                    if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+                        console.warn(`Inkwisp Dock: socket read error: ${e.message ?? e}`);
                         this._disconnectStream(true);
+                    }
                 }
             }
         );

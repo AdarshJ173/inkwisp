@@ -257,11 +257,115 @@ export class NdjsonFramer {
         this._maxLineBytes = maxLineBytes;
         this._buffer = '';
         this._droppingOversized = false;
+        this._byteChunks = [];
+        this._byteLen = 0;
+        this._droppingOversizedBytes = false;
     }
 
     reset() {
         this._buffer = '';
         this._droppingOversized = false;
+        this._byteChunks = [];
+        this._byteLen = 0;
+        this._droppingOversizedBytes = false;
+    }
+
+    _parseLine(line, messages, errors) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0)
+            return;
+        try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed && typeof parsed === 'object')
+                messages.push(parsed);
+            else
+                errors.push('non_object_json');
+        } catch {
+            errors.push('invalid_json');
+        }
+    }
+
+    /**
+     * Feed a raw UTF-8 Uint8Array chunk, splitting on 0x0a ('\n') byte boundaries BEFORE
+     * calling `decoder.decode(lineBytes)` without `{ stream: true }` (required on GJS where
+     * TextDecoder does not implement `{ stream: true }`, while preserving exact multi-byte
+     * UTF-8 safety across arbitrary socket read boundaries).
+     */
+    pushBytes(bytes, decoder = new TextDecoder('utf-8')) {
+        const messages = [];
+        const errors = [];
+        if (!bytes || bytes.length === 0)
+            return { messages, errors };
+
+        let start = 0;
+        for (let i = 0; i < bytes.length; i++) {
+            if (bytes[i] === 0x0a) { // '\n'
+                const part = bytes.subarray(start, i);
+                start = i + 1;
+
+                if (this._droppingOversizedBytes) {
+                    this._droppingOversizedBytes = false;
+                    this._byteChunks = [];
+                    this._byteLen = 0;
+                    continue;
+                }
+
+                const totalLen = this._byteLen + part.length;
+                if (totalLen === 0) {
+                    this._byteChunks = [];
+                    this._byteLen = 0;
+                    continue;
+                }
+
+                if (totalLen > this._maxLineBytes) {
+                    this._byteChunks = [];
+                    this._byteLen = 0;
+                    errors.push('line_too_large');
+                    continue;
+                }
+
+                let lineBytes;
+                if (this._byteChunks.length === 0) {
+                    lineBytes = part;
+                } else {
+                    lineBytes = new Uint8Array(totalLen);
+                    let offset = 0;
+                    for (const prev of this._byteChunks) {
+                        lineBytes.set(prev, offset);
+                        offset += prev.length;
+                    }
+                    lineBytes.set(part, offset);
+                    this._byteChunks = [];
+                    this._byteLen = 0;
+                }
+
+                let lineStr;
+                try {
+                    lineStr = decoder.decode(lineBytes);
+                } catch {
+                    errors.push('invalid_utf8');
+                    continue;
+                }
+                this._parseLine(lineStr, messages, errors);
+            }
+        }
+
+        if (start < bytes.length) {
+            const tailLen = bytes.length - start;
+            if (!this._droppingOversizedBytes) {
+                if (this._byteLen + tailLen > this._maxLineBytes) {
+                    this._byteChunks = [];
+                    this._byteLen = 0;
+                    this._droppingOversizedBytes = true;
+                    errors.push('line_too_large');
+                } else {
+                    this._byteChunks.push(bytes.slice(start));
+                    this._byteLen += tailLen;
+                }
+            }
+        }
+
+        return { messages, errors };
     }
 
     /**
@@ -293,15 +397,7 @@ export class NdjsonFramer {
                     errors.push('line_too_large');
                     continue;
                 }
-                try {
-                    const parsed = JSON.parse(line);
-                    if (parsed && typeof parsed === 'object')
-                        messages.push(parsed);
-                    else
-                        errors.push('non_object_json');
-                } catch {
-                    errors.push('invalid_json');
-                }
+                this._parseLine(line, messages, errors);
             }
         }
 

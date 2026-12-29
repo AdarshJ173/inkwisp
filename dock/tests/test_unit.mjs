@@ -260,6 +260,30 @@ test('NDJSON framer handles split chunks, bursts, invalid JSON, and 64KiB line l
     assert(r4.errors.includes('line_too_large') && r4.messages.length === 1 && r4.messages[0].state === 'idle', 'drops oversized safely');
 });
 
+test('NDJSON byte framer handles split multi-byte UTF-8 without GJS TextDecoder stream option', () => {
+    const framer = new NdjsonFramer();
+    const enc = new TextEncoder();
+    const dec = new TextDecoder('utf-8');
+    // Multi-byte UTF-8 payload (em-dash + accented chars) split mid-codepoint across chunks
+    const raw = enc.encode('{"event":"deliver","text":"café — résumé"}\n{"event":"state","state":"idle"}\n');
+    const splitAt = 31; // right inside multi-byte UTF-8 sequence
+    const b1 = framer.pushBytes(raw.subarray(0, splitAt), dec);
+    assert(b1.messages.length === 0 && b1.errors.length === 0, 'partial utf-8 held');
+    const b2 = framer.pushBytes(raw.subarray(splitAt), dec);
+    assert(b2.errors.length === 0 && b2.messages.length === 2, 'recombined both frames');
+    assert(b2.messages[0].text === 'café — résumé', 'multi-byte UTF-8 intact');
+    assert(b2.messages[1].state === 'idle', 'second frame intact');
+
+    // Oversized byte frame dropped safely without unbounded buffering
+    const oversized = new Uint8Array(MAX_LINE_BYTES + 32);
+    oversized.fill(0x61);
+    oversized[oversized.length - 1] = 0x0a;
+    const b3 = framer.pushBytes(oversized, dec);
+    assert(b3.errors.includes('line_too_large') && b3.messages.length === 0, 'oversized bytes dropped');
+    const b4 = framer.pushBytes(enc.encode('{"event":"health","ok":true}\n'), dec);
+    assert(b4.errors.length === 0 && b4.messages.length === 1 && b4.messages[0].ok === true, 'recovers after oversized bytes');
+});
+
 test('protocol message builders match locked Inkwisp schema', () => {
     const sub = buildSubscribeMessage('<Super><Alt>v', 24);
     assert(sub.op === 'subscribe' && sub.role === 'dock' && sub.spectrum_bins === 24, 'subscribe');
