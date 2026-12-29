@@ -1,0 +1,252 @@
+{
+  "mode": "real_app_e2e_final_gate",
+  "environment": "isolated_headless_gnome_shell_51_fake_pipewire_mic",
+  "input_kind": "simulated_evdev_remote_desktop_125_42_193",
+  "physical_hardware_verified": false,
+  "binary": "target/release/inkwisp",
+  "extension_uuid": "inkwisp-dock@inkwisp.app",
+  "engine_config": {
+    "backend": "native",
+    "worker_name": "inkwisp-native-engine",
+    "device": "vulkan:dgpu",
+    "quantization": "q4_k_m",
+    "mode": "clean",
+    "language": "en"
+  },
+  "fixtures": {
+    "short_wav": "ls_clean_00.wav",
+    "short_duration_s": 3.505,
+    "long_wav": "ls_clean_01.wav",
+    "long_duration_s": 13.16,
+    "silence_wav": "edge_silence_1p5s.wav",
+    "low_noise_wav": "edge_low_noise_3p0s.wav",
+    "license": "CC BY 4.0 (LibriSpeech test-clean / OpenSLR 12)"
+  },
+  "screenshots": {
+    "listening": "qa/results/isolated_dock_listening.png",
+    "pasted": "qa/results/isolated_dock_pasted.png"
+  },
+  "timing_methodology": {
+    "t0": "perf_counter immediately after final simulated evdev key release (193, 42, 125)",
+    "paste_observation": "5 ms polling of GTK4 dummy target text buffer state file (not sub-ms profiler)",
+    "clipboard_observation": "upper bound ('clipboard verified by') measured via wl-paste immediately after editor paste is observed (actual clipboard write precedes paste)"
+  },
+  "checks": {
+    "pipewire_zero_hardware": {
+      "pass": true,
+      "sources": [
+        "inkwisp_fake_mic",
+        "inkwisp_mic_feeder.monitor"
+      ]
+    },
+    "extension_enabled_active": {
+      "pass": true,
+      "returncode": 0
+    },
+    "socket_permissions": {
+      "pass": true,
+      "dir_mode": "0o700",
+      "sock_mode": "0o600"
+    },
+    "daemon_dock_and_engine_ready": {
+      "pass": true,
+      "provider": "Vulkan (NVIDIA GeForce RTX 4050 Laptop GPU)",
+      "model_id": "cohere-transcribe-2.0-nano",
+      "device": "vulkan:dgpu",
+      "quantization": "q4_k_m",
+      "cold_start_ms": 3918.21,
+      "daemon_rss_kb": 7388,
+      "engine_rss_kb": 656068
+    },
+    "idle_mic_off_before": {
+      "pass": true,
+      "streams": {
+        "pulse_source_outputs": [],
+        "pipewire_input_streams": []
+      }
+    },
+    "unrelated_keys_not_swallowed": {
+      "pass": true,
+      "typed_text": "abc",
+      "daemon_state": "idle"
+    },
+    "single_short_tap_suppressed": {
+      "pass": true,
+      "daemon_state": "idle",
+      "mic_streams": [],
+      "text_unchanged": true
+    },
+    "copilot_hold_5x_timed_paste_and_clipboard": {
+      "pass": true,
+      "runs_passed": 5,
+      "runs_total": 5,
+      "release_to_paste_median_ms": 249.54,
+      "release_to_paste_p95_ms": 2798.23,
+      "release_to_clipboard_verified_by_median_ms": 258.78
+    },
+    "copilot_double_tap_handsfree_long": {
+      "pass": true,
+      "wav": "ls_clean_01.wav",
+      "duration_s": 13.16,
+      "release_to_paste_ms": 6182.25,
+      "release_to_clipboard_verified_by_ms": 6195.5,
+      "clipboard_matches": true,
+      "expected_keywords_matched": true,
+      "mic_streams_during": [
+        "inkwisp-capture"
+      ],
+      "mic_streams_after": []
+    },
+    "copilot_terminal_ctrl_shift_v": {
+      "pass": true,
+      "pasted_via_ctrl_shift_v": true,
+      "received_plain_ctrl_v": false,
+      "clipboard_matches": true
+    },
+    "copilot_readonly_copy_only_no_shortcuts": {
+      "pass": true,
+      "clipboard_updated": true,
+      "accidental_shortcut_keys": 0,
+      "total_key_events_on_readonly": 4
+    },
+    "handsfree_escape_cancel_and_mic_off": {
+      "pass": true,
+      "mic_streams_after_cancel": {
+        "pulse_source_outputs": [],
+        "pipewire_input_streams": []
+      },
+      "target_empty": true,
+      "clipboard_preserved": true
+    },
+    "gate_no_hallucination_digital_silence": {
+      "pass": true,
+      "wav": "edge_silence_1p5s.wav",
+      "target_empty": true,
+      "clipboard_untouched": true,
+      "mic_streams_after": []
+    },
+    "gate_no_hallucination_low_noise": {
+      "pass": true,
+      "wav": "edge_low_noise_3p0s.wav",
+      "target_empty": true,
+      "clipboard_untouched": true,
+      "mic_streams_after": []
+    },
+    "cli_shutdown": {
+      "pass": true,
+      "cli_rc": 0,
+      "daemon_rc": 0
+    },
+    "privacy_logs_and_zero_temp_audio": {
+      "pass": true,
+      "leaked_tokens": [],
+      "temp_audio_files": [],
+      "extension_error_lines": []
+    },
+    "host_dconf_untouched": {
+      "pass": true
+    }
+  },
+  "timings": {
+    "copilot_hold_short_3p505s": {
+      "wav": "ls_clean_00.wav",
+      "duration_s": 3.505,
+      "runs": [
+        {
+          "run": 1,
+          "pass": true,
+          "release_to_paste_ms": 3435.34,
+          "release_to_clipboard_verified_by_ms": 3453.54,
+          "pasted_len": 47,
+          "clipboard_matches": true,
+          "expected_words_matched": true,
+          "no_trailing_newline": true,
+          "mic_streams_during": [
+            "inkwisp-capture"
+          ],
+          "mic_streams_after": []
+        },
+        {
+          "run": 2,
+          "pass": true,
+          "release_to_paste_ms": 249.54,
+          "release_to_clipboard_verified_by_ms": 258.78,
+          "pasted_len": 47,
+          "clipboard_matches": true,
+          "expected_words_matched": true,
+          "no_trailing_newline": true,
+          "mic_streams_during": [
+            "inkwisp-capture"
+          ],
+          "mic_streams_after": []
+        },
+        {
+          "run": 3,
+          "pass": true,
+          "release_to_paste_ms": 243.69,
+          "release_to_clipboard_verified_by_ms": 257.25,
+          "pasted_len": 47,
+          "clipboard_matches": true,
+          "expected_words_matched": true,
+          "no_trailing_newline": true,
+          "mic_streams_during": [
+            "inkwisp-capture"
+          ],
+          "mic_streams_after": []
+        },
+        {
+          "run": 4,
+          "pass": true,
+          "release_to_paste_ms": 144.69,
+          "release_to_clipboard_verified_by_ms": 156.44,
+          "pasted_len": 47,
+          "clipboard_matches": true,
+          "expected_words_matched": true,
+          "no_trailing_newline": true,
+          "mic_streams_during": [
+            "inkwisp-capture"
+          ],
+          "mic_streams_after": []
+        },
+        {
+          "run": 5,
+          "pass": true,
+          "release_to_paste_ms": 249.78,
+          "release_to_clipboard_verified_by_ms": 269.26,
+          "pasted_len": 47,
+          "clipboard_matches": true,
+          "expected_words_matched": true,
+          "no_trailing_newline": true,
+          "mic_streams_during": [
+            "inkwisp-capture"
+          ],
+          "mic_streams_after": []
+        }
+      ],
+      "release_to_paste_5ms_poll": {
+        "n": 5,
+        "min_ms": 144.69,
+        "median_ms": 249.54,
+        "mean_ms": 864.61,
+        "p95_ms": 2798.23,
+        "max_ms": 3435.34
+      },
+      "release_to_clipboard_verified_by_upper_bound": {
+        "n": 5,
+        "min_ms": 156.44,
+        "median_ms": 258.78,
+        "mean_ms": 879.05,
+        "p95_ms": 2816.69,
+        "max_ms": 3453.54
+      }
+    },
+    "copilot_double_tap_handsfree_long": {
+      "wav": "ls_clean_01.wav",
+      "duration_s": 13.16,
+      "release_to_paste_ms": 6182.25,
+      "release_to_clipboard_verified_by_ms": 6195.5,
+      "pasted_word_count": 33
+    }
+  },
+  "passed": true
+}
