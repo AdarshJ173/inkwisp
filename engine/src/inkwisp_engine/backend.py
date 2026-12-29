@@ -82,6 +82,8 @@ def _import_ort() -> Any:
 
     if hasattr(ort, "disable_telemetry_events"):
         ort.disable_telemetry_events()
+    if hasattr(ort, "set_default_logger_severity"):
+        ort.set_default_logger_severity(3)
     return ort
 
 
@@ -320,19 +322,28 @@ class InkwispEngine:
         warmup_ms = 0.0
         if warmup:
             tw = time.perf_counter()
-            dummy = np.zeros(int(0.25 * DEFAULT_SAMPLE_RATE), dtype=np.float32)
+            # On CUDA/hybrid, run a short + typical-length warmup so cuDNN kernels and
+            # BFC VRAM arena slabs are ready before the very first dictation utterance.
+            warmup_lens = (
+                (int(0.5 * DEFAULT_SAMPLE_RATE), int(2.5 * DEFAULT_SAMPLE_RATE))
+                if self._encoder_provider == "CUDAExecutionProvider"
+                else (int(0.25 * DEFAULT_SAMPLE_RATE),)
+            )
             try:
-                self._model.recognize(
-                    dummy,
-                    sample_rate=DEFAULT_SAMPLE_RATE,
-                    language=self._config.language or "en",
-                    verbatim=False,
-                )
+                for n_samples in warmup_lens:
+                    dummy = np.zeros(n_samples, dtype=np.float32)
+                    try:
+                        self._model.recognize(
+                            dummy,
+                            sample_rate=DEFAULT_SAMPLE_RATE,
+                            language=self._config.language or "en",
+                            verbatim=False,
+                        )
+                    finally:
+                        zeroize_array(dummy)
             except Exception as exc:
                 self.unload()
                 raise EngineError("BACKEND_ERROR", f"Engine warmup failed: {exc}") from exc
-            finally:
-                zeroize_array(dummy)
             warmup_ms = (time.perf_counter() - tw) * 1000.0
 
         self._warmup_ms = round(warmup_ms, 2)
