@@ -19,6 +19,7 @@ import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { InkwispBridge, resolveSocketPath } from './bridge.js';
+import { CopilotController } from './copilot.js';
 import * as Focus from './focus.js';
 import { DockRenderer } from './renderer.js';
 import { CANVAS_HEIGHT, CANVAS_WIDTH, DockState } from './state.js';
@@ -46,7 +47,6 @@ export default class InkwispDockExtension extends Extension {
         this._escapeHandlerId = 0;
         this._keybindingRegistered = false;
         this._copilotController = null;
-        this._focusModule = null;
 
         this._settingsSignals = [];
         this._systemSignals = [];
@@ -144,10 +144,29 @@ export default class InkwispDockExtension extends Extension {
         this._drawingArea.queue_repaint();
         this._ensureAnimationRunning();
 
-        // 5. Wire optional peer modules (focus.js from focus_engineer, copilot.js from copilot_engineer)
-        this._wireOptionalModules().catch(e => {
-            console.warn(`Inkwisp Dock: optional module setup warning: ${e.message}`);
+        // 5. Enable native physical Copilot key controller synchronously
+        this._copilotController = new CopilotController({
+            settings: this._settings,
+            getDockState: () => this._state?.state ?? 'idle',
+            onStart: info => {
+                this._state?.setHandsFree(info?.mode === 'hands_free');
+                this._bridge?.sendStart(info?.source ?? 'copilot', info?.mode ?? 'hold');
+            },
+            onStop: info => {
+                this._state?.setHandsFree(false);
+                this._bridge?.sendStop(info?.source ?? 'copilot');
+            },
+            onCancel: info => {
+                this._state?.setHandsFree(false);
+                this._bridge?.sendCancel(info?.reason ?? 'short_tap', info?.source ?? 'copilot');
+            },
+            onHandsFreeChanged: active => {
+                this._state?.setHandsFree(Boolean(active));
+                this._updateAccessibleLabel();
+                this._ensureAnimationRunning();
+            },
         });
+        this._copilotController.enable();
     }
 
     /**
@@ -160,13 +179,12 @@ export default class InkwispDockExtension extends Extension {
 
         if (this._copilotController) {
             try {
-                this._copilotController.disable?.();
+                this._copilotController.disable();
             } catch (e) {
                 console.warn(`Inkwisp Dock: copilot disable warning: ${e.message}`);
             }
             this._copilotController = null;
         }
-        this._focusModule = null;
 
         if (this._bridge) {
             this._bridge.destroy();
@@ -218,46 +236,6 @@ export default class InkwispDockExtension extends Extension {
         this._a11ySettings = null;
         this._ifaceSettings = null;
         this._settings = null;
-    }
-
-    async _wireOptionalModules() {
-        const extDir = this.dir;
-
-        // Optional copilot.js owned by copilot_engineer
-        if (extDir.get_child('copilot.js').query_exists(null)) {
-            try {
-                const mod = await import('./copilot.js');
-                if (!this._bridge || !this._settings)
-                    return; // disabled while importing
-                const Controller = mod.CopilotController ?? mod.default;
-                if (typeof Controller === 'function') {
-                    this._copilotController = new Controller({
-                        settings: this._settings,
-                        getDockState: () => this._state?.state ?? 'idle',
-                        onStart: info => {
-                            this._state?.setHandsFree(info?.mode === 'hands_free');
-                            this._bridge?.sendStart(info?.source ?? 'copilot', info?.mode ?? 'hold');
-                        },
-                        onStop: info => {
-                            this._state?.setHandsFree(false);
-                            this._bridge?.sendStop(info?.source ?? 'copilot');
-                        },
-                        onCancel: info => {
-                            this._state?.setHandsFree(false);
-                            this._bridge?.sendCancel(info?.reason ?? 'short_tap', info?.source ?? 'copilot');
-                        },
-                        onHandsFreeChanged: active => {
-                            this._state?.setHandsFree(Boolean(active));
-                            this._updateAccessibleLabel();
-                            this._ensureAnimationRunning();
-                        },
-                    });
-                    this._copilotController.enable?.();
-                }
-            } catch (e) {
-                console.warn(`Inkwisp Dock: failed loading copilot.js: ${e.message}`);
-            }
-        }
     }
 
     _nowMs() {
