@@ -529,9 +529,11 @@ def run_per_clip_cli(
             }
         out = proc.stdout.strip()
         if stdout_format == "json":
-            # Find last JSON object line in stdout
-            json_line = next((ln for ln in reversed(out.splitlines()) if ln.strip().startswith("{")), out)
-            obj = json.loads(json_line)
+            try:
+                obj = json.loads(out)
+            except json.JSONDecodeError:
+                json_line = next((ln for ln in reversed(out.splitlines()) if ln.strip().startswith("{")), out)
+                obj = json.loads(json_line)
             return {
                 "wall_ms": wall_ms,
                 "infer_ms": obj.get("infer_ms"),
@@ -548,6 +550,10 @@ def run_per_clip_cli(
                 "daemon_rss_kb": obj.get("daemon_rss_kb"),
                 "engine_rss_kb": obj.get("engine_rss_kb"),
                 "rss_mb": obj.get("rss_mb"),
+                "provider": obj.get("provider"),
+                "device": obj.get("device"),
+                "quantization": obj.get("quantization"),
+                "threads": obj.get("threads"),
             }
         return {"wall_ms": wall_ms, "infer_ms": None, "text": out, "ok": True, "error": None}
 
@@ -562,6 +568,7 @@ def run_per_clip_cli(
     daemon_rss_samples: list[int] = []
     engine_rss_samples: list[int] = []
     load_ms_samples: list[float] = []
+    observed_meta: dict[str, Any] = {}
     for rep in range(repeats):
         for clip in entries:
             res = invoke(clip)
@@ -569,8 +576,13 @@ def run_per_clip_cli(
                 daemon_rss_samples.append(int(res["daemon_rss_kb"]))
             if res.get("engine_rss_kb"):
                 engine_rss_samples.append(int(res["engine_rss_kb"]))
+            elif res.get("rss_mb"):
+                engine_rss_samples.append(int(float(res["rss_mb"]) * 1024))
             if res.get("load_ms") is not None:
                 load_ms_samples.append(float(res["load_ms"]))
+            for mk in ("provider", "device", "quantization", "threads"):
+                if res.get(mk) is not None and mk not in observed_meta:
+                    observed_meta[mk] = res[mk]
             predictions.append(
                 {
                     "repeat": rep,
@@ -599,6 +611,7 @@ def run_per_clip_cli(
         "timing_regime": timing_regime,
         "cold_start": {
             "reported_load_ms_samples": load_ms_samples if load_ms_samples else None,
+            "ready_payload": observed_meta,
         },
         "warmup_runs": warmup_runs,
         "memory": {
