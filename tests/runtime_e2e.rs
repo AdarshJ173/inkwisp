@@ -1043,3 +1043,231 @@ while True:
     shutdown_daemon(&sock_path, handle).await;
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// PipeWire-faithful audio backend whose `CaptureGuard::stop()` synchronously joins the producer
+/// thread, closes `pcm_tx`, and yields briefly BEFORE returning so `pcm_rx.recv() == None` is
+/// deterministically observed before `stop_tx.send(())` runs.
+struct SyncCloseAudioBackend {
+    active: Arc<AtomicUsize>,
+    disconnect_after_frames: Arc<AtomicUsize>,
+}
+
+impl SyncCloseAudioBackend {
+    fn new() -> (Arc<Self>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let active = Arc::new(AtomicUsize::new(0));
+        let disconnect_after = Arc::new(AtomicUsize::new(0)); // 0 => no unexpected disconnect
+        let b = Arc::new(Self {
+            active: Arc::clone(&active),
+            disconnect_after_frames: Arc::clone(&disconnect_after),
+        });
+        (b, active, disconnect_after)
+    }
+}
+
+impl AudioCaptureBackend for SyncCloseAudioBackend {
+    fn start_capture(&self, pcm_tx: mpsc::Sender<Vec<i16>>) -> Result<CaptureGuard, AudioError> {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_bg = Arc::clone(&stopped);
+        let active_guard = Arc::clone(&self.active);
+        let disconnect_limit = self.disconnect_after_frames.load(Ordering::Acquire);
+
+        let join_handle = std::sync::Mutex::new(Some(std::thread::spawn(move || {
+            let mut sent = 0usize;
+            while !stopped_bg.load(Ordering::Acquire) {
+                if disconnect_limit > 0 && sent >= disconnect_limit {
+                    // Genuine unexpected mid-stream disconnect without user stop.
+                    drop(pcm_tx);
+                    return;
+                }
+                let frame = synthetic_speech_frame(320); // 20 ms at 16 kHz
+                if pcm_tx.blocking_send(frame).is_err() {
+                    return;
+                }
+                sent += 1;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Explicit drop before thread exit mirrors PipeWire stream teardown on stop.
+            drop(pcm_tx);
+        })));
+
+        Ok(CaptureGuard::new(Box::new(move || {
+            if !stopped.swap(true, Ordering::SeqCst) {
+                if let Some(h) = join_handle.lock().unwrap().take() {
+                    let _ = h.join();
+                }
+                // Hold briefly after `pcm_tx` is dropped to force the exact race window where
+                // `pcm_rx.recv()` wakes with `None` before `stop_tx.send(())` executes.
+                std::thread::sleep(Duration::from_millis(15));
+                active_guard.fetch_sub(1, Ordering::SeqCst);
+            }
+        })))
+    }
+}
+
+/// Regression test for the release-vs-disconnect race:
+/// 1. Normal `start` -> `stop` when `CaptureGuard::stop()` synchronously closes `pcm_tx`
+///    MUST finalize, transcribe, and deliver cleanly (never misclassified as midstream disconnect).
+/// 2. Genuine unexpected mid-stream `pcm_tx` drop without `stop` MUST still cancel and emit
+///    `Error(audio_stream_disconnected)`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_synchronously_closing_pcm_sender_delivers_and_midstream_drop_still_cancels() {
+    let h = TempHarness::new("sync_close_stop", 15, "sync stop transcript");
+    let mut cfg = h.base_config();
+    cfg.audio.speech_rms_threshold = 0.005;
+
+    let (backend, active, disconnect_after) = SyncCloseAudioBackend::new();
+    let rt = DaemonRuntime::new(
+        cfg,
+        h.config_path.clone(),
+        h.sock_path.clone(),
+        backend,
+    );
+    let lp = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lp, true).await });
+    wait_for_socket(&h.sock_path).await;
+
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+
+    // --- Part 1: Normal user stop with synchronous CaptureGuard::stop() closing pcm_tx ---
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":42,"app_id":"org.gnome.TextEditor","window_title":"Notes","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:42","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+
+    // Wait for Listening + at least one live Audio frame so speech samples are buffered.
+    let mut saw_listening = false;
+    let mut audio_frames = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !(saw_listening && audio_frames >= 2) && Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(200)).await {
+            match ev {
+                DaemonEvent::State {
+                    state: DockState::Listening,
+                    ..
+                } => saw_listening = true,
+                DaemonEvent::Audio { .. } => audio_frames += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        saw_listening && audio_frames >= 2,
+        "must enter Listening and stream audio frames before stop"
+    );
+
+    // Send intentional stop (e.g. Copilot key release).
+    dock.send_raw(
+        r#"{"op":"stop","focus":{"window_id":42,"app_id":"org.gnome.TextEditor","window_title":"Notes","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:42","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+
+    let mut delivered_text: Option<String> = None;
+    let mut delivered_action: Option<DeliverAction> = None;
+    let mut delivered_sid: Option<u64> = None;
+    let mut saw_done = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !saw_done && Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(200)).await {
+            match ev {
+                DaemonEvent::State {
+                    state: DockState::Error,
+                    detail,
+                    ..
+                } => {
+                    panic!(
+                        "intentional stop must NOT be misclassified as Error (detail={detail:?})"
+                    );
+                }
+                DaemonEvent::Deliver {
+                    session_id,
+                    text,
+                    action,
+                    ..
+                } => {
+                    delivered_sid = Some(session_id);
+                    delivered_text = Some(text);
+                    delivered_action = Some(action);
+                    dock.send_raw(&format!(
+                        r#"{{"op":"delivery_ack","session_id":{session_id},"ok":true,"outcome":"pasted"}}"#
+                    ))
+                    .await;
+                }
+                DaemonEvent::State {
+                    state: DockState::Pasted,
+                    ..
+                } => {
+                    saw_done = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(delivered_text.as_deref(), Some("sync stop transcript"));
+    assert_eq!(delivered_action, Some(DeliverAction::Paste));
+    assert!(delivered_sid.is_some());
+    assert!(saw_done, "normal stop must reach Pasted after delivery_ack");
+    assert_eq!(
+        active.load(Ordering::SeqCst),
+        0,
+        "capture must be fully closed after normal stop"
+    );
+
+    // Wait for auto-idle before Part 2.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(DaemonEvent::State {
+            state: DockState::Idle,
+            ..
+        }) = dock.next_event_timeout(Duration::from_millis(200)).await
+        {
+            break;
+        }
+    }
+
+    // --- Part 2: Genuine unexpected mid-stream disconnect without user stop ---
+    disconnect_after.store(6, Ordering::Release);
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":42,"app_id":"org.gnome.TextEditor","window_title":"Notes","is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:42","screen_locked":false,"is_sensitive":false}}"#,
+    )
+    .await;
+
+    let mut saw_disconnect_err = false;
+    let mut saw_idle_after_err = false;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !saw_idle_after_err && Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(200)).await {
+            match ev {
+                DaemonEvent::Deliver { .. } => {
+                    panic!("genuine midstream disconnect must NEVER deliver transcript");
+                }
+                DaemonEvent::State {
+                    state: DockState::Error,
+                    detail,
+                    ..
+                } if detail.as_deref() == Some("audio_stream_disconnected") => {
+                    saw_disconnect_err = true;
+                }
+                DaemonEvent::State {
+                    state: DockState::Idle,
+                    ..
+                } if saw_disconnect_err => {
+                    saw_idle_after_err = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        saw_disconnect_err,
+        "unexpected midstream pcm_tx drop without stop must still report audio_stream_disconnected"
+    );
+    assert!(saw_idle_after_err, "daemon must recover to Idle after disconnect");
+    assert_eq!(
+        active.load(Ordering::SeqCst),
+        0,
+        "active capture count must be 0 after midstream disconnect"
+    );
+
+    shutdown_daemon(&h.sock_path, handle).await;
+}

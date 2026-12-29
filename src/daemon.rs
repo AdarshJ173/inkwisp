@@ -92,6 +92,7 @@ struct DeliveryAckPayload {
 struct ActiveCaptureSession {
     session_id: u64,
     cancel_flag: Arc<AtomicBool>,
+    stop_requested: Arc<AtomicBool>,
     capture_guard: Option<CaptureGuard>,
     stop_tx: Option<oneshot::Sender<()>>,
 }
@@ -721,6 +722,10 @@ impl DaemonRuntime {
                     let mut guard = self.active_capture.lock().await;
                     if let Some(ref mut active) = *guard {
                         if active.session_id == session_id {
+                            // Mark intentional stop BEFORE closing capture so `pcm_rx` EOF
+                            // (when `cg.stop()` joins the PipeWire thread and drops `pcm_tx`)
+                            // is never misclassified as an unexpected mid-stream disconnect.
+                            active.stop_requested.store(true, Ordering::Release);
                             // Immediately stop PipeWire capture so mic indicator turns off NOW!
                             if let Some(cg) = active.capture_guard.take() {
                                 cg.stop();
@@ -854,6 +859,7 @@ impl DaemonRuntime {
         }
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
+        let stop_requested = Arc::new(AtomicBool::new(false));
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
 
         {
@@ -861,6 +867,7 @@ impl DaemonRuntime {
             *guard = Some(ActiveCaptureSession {
                 session_id,
                 cancel_flag: Arc::clone(&cancel_flag),
+                stop_requested: Arc::clone(&stop_requested),
                 capture_guard: Some(capture_guard),
                 stop_tx: Some(stop_tx),
             });
@@ -916,7 +923,11 @@ impl DaemonRuntime {
                     }
                     maybe_frame = pcm_rx.recv() => {
                         let Some(frame) = maybe_frame else {
-                            stream_disconnected = true;
+                            if stop_requested.load(Ordering::Acquire) {
+                                user_stopped = true;
+                            } else {
+                                stream_disconnected = true;
+                            }
                             break;
                         };
                         if cancel_flag.load(Ordering::Acquire) {
@@ -965,9 +976,15 @@ impl DaemonRuntime {
                 }
             }
 
+            if cancel_flag.load(Ordering::Acquire) {
+                drop(seg_tx);
+                let _ = asr_task.await;
+                return;
+            }
+
             // Unexpected mid-stream audio disconnect (mic unplugged / PipeWire node vanished):
             // stop capture guard cleanly, abort partial ASR, and transition to Error -> auto-idle.
-            if stream_disconnected && !user_stopped && !cancel_flag.load(Ordering::Acquire) {
+            if stream_disconnected && !user_stopped {
                 warn!(session_id, "audio capture stream disconnected mid-session");
                 cancel_flag.store(true, Ordering::Release);
                 {
