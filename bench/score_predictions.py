@@ -186,6 +186,40 @@ def render_markdown_tables(results: list[dict[str, Any]]) -> str:
             f"{fmt(oa['cer_pct'], '%')} | {mn_oa} | {mn_nf} |"
         )
 
+    # 4. Verified Provider, Memory & Thermal Telemetry
+    lines.append("")
+    lines.append("### Verified Provider, Memory & Observed Telemetry")
+    lines.append("")
+    lines.append(
+        "| Run ID | Verified Provider / Device | Quant | Cold Ready (ms) | "
+        "Peak RSS (MiB) | Peak GPU VRAM (MiB) | GPU Temp Start->End (C) | LoadAvg 1m Start->End |"
+    )
+    lines.append("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |")
+    for r in results:
+        rp = r.get("cold_start", {}).get("ready_payload") or {}
+        prov = rp.get("provider") or rp.get("active_session_providers") or r.get("config", {}).get("providers")
+        dev = rp.get("device")
+        prov_str = f"{dev} ({prov})" if dev and prov else fmt(prov or dev)
+        quant = rp.get("quantization") or r.get("config", {}).get("quantization")
+        cold = r.get("cold_start", {}).get("cold_ready_ms")
+        mem = r.get("memory", {})
+        rss_kb = mem.get("worker_hwm_peak_kb") or mem.get("engine_rss_peak_kb")
+        rss_mib = round(rss_kb / 1024.0, 1) if rss_kb else None
+        vram = mem.get("worker_gpu_vram_peak_mib")
+        g_bef = mem.get("gpu_before") or {}
+        g_aft = mem.get("gpu_after_sweep") or {}
+        t_bef = g_bef.get("temperature_c")
+        t_aft = g_aft.get("temperature_c")
+        temp_str = f"{t_bef} -> {t_aft}" if t_bef is not None and t_aft is not None else "n/a"
+        env = r.get("environment") or {}
+        l_s = (env.get("loadavg_start") or [None])[0]
+        l_e = (env.get("loadavg_end") or [None])[0]
+        load_str = f"{l_s} -> {l_e}" if l_s is not None and l_e is not None else "n/a"
+        lines.append(
+            f"| `{r['run_id']}` | {prov_str} | {fmt(quant)} | {fmt(cold)} | "
+            f"{fmt(rss_mib)} | {fmt(vram)} | {temp_str} | {load_str} |"
+        )
+
     return "\n".join(lines) + "\n"
 
 
