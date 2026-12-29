@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <img src="dock/previews/inkwisp-dock.png" alt="Prior v1 Inkwisp bottom dock preview" width="820">
+  <img src="qa/results/isolated_2x_slim_tab_proof_strip.png" alt="Inkwisp v2 slim 120x16 pure-black 5-bar bottom tab isolated 2x GNOME 51.2 proof strip" width="820">
   <br>
-  <sub>Prior v1 dock preview. v2 introduces the slim bottom tab with five white bars (fresh v2 isolated proof will be linked in <a href="docs/verification.md">docs/verification.md</a> once ready).</sub>
+  <sub>v2 slim pure-black bottom tab with five white bars, captured in isolated headless GNOME Shell 51.2 at 2880x1800 @ 2.0x with simulated Copilot hold input (<a href="https://github.com/AdarshJ173/inkwisp/blob/8a72284b78f5f81ab45de9ece391e5c39531fc3c/qa/results/hidpi_2x_slim_tab.json">13/13 PASS JSON</a>).</sub>
 </p>
 
 ## Controls and Delivery Safety
@@ -67,7 +67,7 @@ inkwisp transcribe-file clip.wav --json
 
 ## Measured Performance and Verification
 
-Measured offline on AMD Ryzen AI 9 365 + NVIDIA GeForce RTX 4050 Laptop GPU running pinned `CohereLabs/cohere-transcribe-2.0-nano` across the 40-clip public corpus (`366.16 s`, `926` Open-ASR normalized reference words) and prior v1 isolated headless GNOME Shell 51.2 full-stack QA (`17/17` checks PASS; fresh v2 slim-tab isolated UI proof will be linked in [docs/verification.md](docs/verification.md) once ready):
+Measured offline on AMD Ryzen AI 9 365 + NVIDIA GeForce RTX 4050 Laptop GPU running pinned `CohereLabs/cohere-transcribe-2.0-nano` across the 40-clip public corpus (`366.16 s`, `926` Open-ASR normalized reference words), isolated headless GNOME Shell 51.2 `2880x1800 @ 2.0x` v2 slim 5-bar tab regression (`13/13` checks PASS on `9f7fd41` / Version `2`: [hidpi_2x_slim_tab.json](https://github.com/AdarshJ173/inkwisp/blob/8a72284b78f5f81ab45de9ece391e5c39531fc3c/qa/results/hidpi_2x_slim_tab.json), [proof strip](https://github.com/AdarshJ173/inkwisp/blob/8a72284b78f5f81ab45de9ece391e5c39531fc3c/qa/results/isolated_2x_slim_tab_proof_strip.png)), and prior v1 full-stack E2E QA (`17/17` checks PASS):
 
 - **Short WAV-to-text vs full simulated UI release-to-paste**:
   - **24.27 ms** median (`31.80 ms` p95) for short (`<4 s`) WAV-to-text via warm Rust daemon + CLI (`inkwisp transcribe-file`, covering CLI launch, Unix socket IPC, silence gating, and GPU inference; excludes mic capture and GUI paste). Across all 40 clips: **33.76 ms** warm p50 (`298.79 ms` p95, **138.4x** real-time), **1.94%** `open_asr` micro-WER in `clean` mode (`1.73%` in `verbatim`, `0.00%` WER loss vs `Q8_0` and `FP16`), `7.1 MiB` daemon RSS, `639 MiB` peak engine RSS, `447 MiB` peak GPU VRAM.
@@ -102,11 +102,11 @@ Every row below uses synchronous request-response timing (`wall_ms >= infer_ms` 
 
 - **Validation roll-up**: [docs/validation.md](docs/validation.md)
 - **Benchmarks and raw CSV**: [docs/benchmarks.md](docs/benchmarks.md), [bench/results/summary.csv](bench/results/summary.csv), [native/SMOKE.md](native/SMOKE.md), and [engine/SMOKE.md](engine/SMOKE.md)
-- **Isolated desktop QA verification**: [docs/verification.md](docs/verification.md) (historical v1 proofs preserved; fresh v2 slim-tab proof will be linked once ready), [qa/results/final_app_e2e_native_vulkan_q4_k_m.json](qa/results/final_app_e2e_native_vulkan_q4_k_m.json) (prior v1 dock release), and [qa/README.md](qa/README.md)
+- **Isolated desktop QA verification**: [docs/verification.md](docs/verification.md), v2 slim-tab 2x proof ([qa/results/hidpi_2x_slim_tab.json](https://github.com/AdarshJ173/inkwisp/blob/8a72284b78f5f81ab45de9ece391e5c39531fc3c/qa/results/hidpi_2x_slim_tab.json), [qa/results/isolated_2x_slim_tab_proof_strip.png](https://github.com/AdarshJ173/inkwisp/blob/8a72284b78f5f81ab45de9ece391e5c39531fc3c/qa/results/isolated_2x_slim_tab_proof_strip.png)), prior v1 full-stack E2E ([qa/results/final_app_e2e_native_vulkan_q4_k_m.json](https://github.com/AdarshJ173/inkwisp/blob/1257e9f2752ac07ccdb636b3ef408765867e9508/qa/results/final_app_e2e_native_vulkan_q4_k_m.json)), and [qa/README.md](qa/README.md)
 - **Hardware acceleration and NPU audit**: [docs/acceleration.md](docs/acceleration.md) and [hardware/README.md](hardware/README.md)
 - **Focus and paste safety**: [docs/focus.md](docs/focus.md)
 - **Installation, architecture, and protocols**: [docs/installation.md](docs/installation.md), [docs/architecture.md](docs/architecture.md), [native/README.md](native/README.md), and [engine/PROTOCOL.md](engine/PROTOCOL.md)
-- **UI previews**: [assets/previews/inkwisp-preferences.png](assets/previews/inkwisp-preferences.png), [assets/previews/icon-sheet.png](assets/previews/icon-sheet.png); prior v1 dock visuals: [dock/previews/inkwisp-dock.png](dock/previews/inkwisp-dock.png), [dock/previews/inkwisp-dock-headless-gnome51.png](dock/previews/inkwisp-dock-headless-gnome51.png), [qa/results/isolated_dock_listening.png](qa/results/isolated_dock_listening.png), and [qa/results/isolated_dock_pasted.png](qa/results/isolated_dock_pasted.png)
+- **UI previews**: v2 slim-tab 2x proof ([qa/results/isolated_2x_slim_tab_proof_strip.png](https://github.com/AdarshJ173/inkwisp/blob/8a72284b78f5f81ab45de9ece391e5c39531fc3c/qa/results/isolated_2x_slim_tab_proof_strip.png)), [assets/previews/inkwisp-preferences.png](assets/previews/inkwisp-preferences.png), [assets/previews/icon-sheet.png](assets/previews/icon-sheet.png); prior v1 dock visuals: [dock/previews/inkwisp-dock.png](dock/previews/inkwisp-dock.png), [dock/previews/inkwisp-dock-headless-gnome51.png](dock/previews/inkwisp-dock-headless-gnome51.png), [qa/results/isolated_dock_listening.png](qa/results/isolated_dock_listening.png), and [qa/results/isolated_dock_pasted.png](qa/results/isolated_dock_pasted.png)
 
 ## Third-Party Upstream Components
 
