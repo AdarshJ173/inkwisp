@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "default_model": "cohere-transcribe-2.0-nano",
+  "models": {
+    "cohere-transcribe-2.0-nano": {
+      "display_name": "Cohere Transcribe 2.0 Nano (ONNX)",
+      "onnx_asr_model_type": "cohere-transcribe-2",
+      "repo_id": "istupakov/cohere-transcribe-2.0-nano-onnx",
+      "repo_url": "https://huggingface.co/istupakov/cohere-transcribe-2.0-nano-onnx",
+      "revision": "6ce832f4e483165db459b89e41fddb5fa764778f",
+      "base_model_id": "CohereLabs/cohere-transcribe-2.0-nano",
+      "base_model_url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+      "base_model_revision": "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
+      "license": "Apache-2.0",
+      "cache_subdir": "cohere-transcribe-2.0-nano-onnx",
+      "sample_rate": 16000,
+      "channels": 1,
+      "preferred_max_segment_s": 25.0,
+      "hard_max_segment_s": 35.0,
+      "min_audio_s": 0.1,
+      "languages": [
+        "ar",
+        "de",
+        "el",
+        "en",
+        "es",
+        "fr",
+        "it",
+        "ja",
+        "ko",
+        "nl",
+        "pl",
+        "pt",
+        "vi",
+        "zh"
+      ],
+      "auto_language": true,
+      "modes": [
+        "clean",
+        "verbatim"
+      ],
+      "common_files": [
+        {
+          "filename": "config.json",
+          "size": 503,
+          "sha256": "eb91ef4310ed2d7d7e3ec712c4c36c8cd5ac4abe832db1d67e0c8b2f3529402e"
+        },
+        {
+          "filename": "vocab.txt",
+          "size": 207432,
+          "sha256": "21ab6cd6f8e45f78021764f2e904e66434ff3a82508463a7f0a218eada320899"
+        },
+        {
+          "filename": "alignment.json",
+          "size": 527544,
+          "sha256": "af2ca2afb9121c20ec68ab6c82aab44f810937f1923c6a45be3977443e9c12b2"
+        }
+      ],
+      "quantizations": {
+        "int8": {
+          "onnx_asr_quantization": "int8",
+          "recommended_devices": [
+            "cpu"
+          ],
+          "files": [
+            {
+              "filename": "encoder-model.int8.onnx",
+              "size": 395566171,
+              "sha256": "6dbf416a67c1fd426b4b14af46351da7ab04d6068db56160cd56c5e515dd9534"
+            },
+            {
+              "filename": "decoder-model.int8.onnx",
+              "size": 93081543,
+              "sha256": "294c0e8cbedd6e4a1dca5b35fb9a01e76ece91e398ca434f2ac2cbeef1a88598"
+            }
+          ]
+        },
+        "fp16": {
+          "onnx_asr_quantization": "fp16",
+          "recommended_devices": [
+            "cuda"
+          ],
+          "files": [
+            {
+              "filename": "encoder-model.fp16.onnx",
+              "size": 767187574,
+              "sha256": "70d47974de55cf7de246c4937fee8d99f558718cad954cd9630f37fa01abb953"
+            },
+            {
+              "filename": "decoder-model.fp16.onnx",
+              "size": 151555994,
+              "sha256": "c6551b819c2f1daf8ddd93ef626ca273be6d6a4b985924437c364ea69720a243"
+            }
+          ]
+        },
+        "fp32": {
+          "onnx_asr_quantization": null,
+          "recommended_devices": [
+            "cpu",
+            "cuda"
+          ],
+          "files": [
+            {
+              "filename": "encoder-model.onnx",
+              "size": 1527829409,
+              "sha256": "bc58341c88a9888b3e5c59a0b725817d1e1556c30cb420e541696ea84468d5bc"
+            },
+            {
+              "filename": "decoder-model.onnx",
+              "size": 302558621,
+              "sha256": "1ffdcafd391dc940c52911b4cd5204c165191af468759d8b09a6c0517d66df63"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
