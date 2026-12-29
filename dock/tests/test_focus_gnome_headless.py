@@ -162,11 +162,12 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 STATE_FILE = Path(sys.argv[1])
-MODE = sys.argv[2]  # "multi" or "readonly_textview"
+MODE = sys.argv[2]  # "multi", "readonly_textview", "vte", or "ptyxis_gui_child"
+APP_ID = sys.argv[3] if len(sys.argv) > 3 else "app.inkwisp.QaSameWindow"
 
 class SameWinApp(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id="app.inkwisp.QaSameWindow")
+        super().__init__(application_id=APP_ID)
         self.win = None
         self.entry_a = None
         self.entry_b = None
@@ -212,6 +213,26 @@ class SameWinApp(Gtk.Application):
             from gi.repository import Vte
             term = Vte.Terminal()
             win.set_child(term)
+            win.present()
+            term.grab_focus()
+            self.active_widget = "vte_terminal"
+        elif MODE == "ptyxis_gui_child":
+            gi.require_version("Vte", "3.91")
+            from gi.repository import Vte
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+            box.set_margin_start(12)
+            box.set_margin_end(12)
+            term = Vte.Terminal()
+            term.set_vexpand(True)
+            child_entry = Gtk.Entry()
+            child_entry.set_input_purpose(Gtk.InputPurpose.URL)
+            child_entry.set_input_hints(Gtk.InputHints.SPELLCHECK)
+            self.entry_b = child_entry
+            box.append(term)
+            box.append(child_entry)
+            win.set_child(box)
             win.present()
             term.grab_focus()
             self.active_widget = "vte_terminal"
@@ -593,6 +614,53 @@ def run_suite() -> None:
         finally:
             p_vte.terminate()
             p_vte.wait(timeout=3)
+
+        # 7c. Terminal app (org.gnome.Ptyxis) with Vte.Terminal pane -> GUI child Entry (URL + SPELLCHECK)
+        ptyxis_child_state = sess.root / "run" / "same-win-ptyxis-child.json"
+        p_ptyxis_child = sess._spawn(
+            ["python3", str(same_script), str(ptyxis_child_state), "ptyxis_gui_child", "org.gnome.Ptyxis"],
+            "same-win-ptyxis-child.log",
+        )
+        try:
+            snap_term_pane = wait_for_snapshot(
+                sock_path,
+                lambda s: s.get("app_id") == "org.gnome.Ptyxis" and s.get("is_editable") is True and s.get("is_terminal") is True,
+                "org.gnome.Ptyxis Vte.Terminal pane confirmed",
+            )
+            assert snap_term_pane["paste_chord"] == "ctrl_shift_v", snap_term_pane
+
+            # Switch same-window focus from Vte.Terminal pane to GUI child Entry (purpose=URL, hints=SPELLCHECK)
+            os.kill(p_ptyxis_child.pid, signal.SIGUSR1)
+            snap_gui_child = wait_for_snapshot(
+                sock_path,
+                lambda s: s.get("window_id") == snap_term_pane["window_id"] and s.get("paste_chord") == "ctrl_v",
+                "org.gnome.Ptyxis GUI child control -> ctrl_v",
+            )
+            assert snap_gui_child["is_editable"] is True, snap_gui_child
+            assert snap_gui_child["is_terminal"] is False, snap_gui_child
+            assert snap_gui_child["paste_chord"] == "ctrl_v", snap_gui_child
+            ver_child_self = probe_call(
+                sock_path, {"op": "verify", "expected": snap_gui_child}
+            )["decision"]
+            assert ver_child_self == {
+                "allowClipboard": True,
+                "allowPaste": True,
+                "pasteChord": "ctrl_v",
+                "reason": None,
+            }, ver_child_self
+            ver_pane_to_child = probe_call(
+                sock_path, {"op": "verify", "expected": snap_term_pane}
+            )["decision"]
+            assert ver_pane_to_child == {
+                "allowClipboard": True,
+                "allowPaste": False,
+                "pasteChord": "none",
+                "reason": "target_focus_changed",
+            }, ver_pane_to_child
+            print(f"  PASS  [7c] org.gnome.Ptyxis Vte.Terminal (ctrl_shift_v) -> GUI child URL/SPELLCHECK Entry (ctrl_v) & same-window transition -> copy-only")
+        finally:
+            p_ptyxis_child.terminate()
+            p_ptyxis_child.wait(timeout=3)
 
         sess.assert_host_dconf_untouched()
         print("  PASS  [8] Host dconf untouched (zero live desktop mutations)")
