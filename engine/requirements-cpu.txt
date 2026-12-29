@@ -1,0 +1,5 @@
+# Reproducible pinned dependencies for Inkwisp ASR engine (CPU ONNX Runtime)
+numpy==2.6.0
+huggingface-hub==2.8.0
+onnxruntime==1.32.0
+onnx-asr @ git+https://github.com/istupakov/onnx-asr.git@306c9db69592f8cb623d4a0a90eb4ff0165bff3e

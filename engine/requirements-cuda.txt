@@ -1,0 +1,6 @@
+# Reproducible pinned dependencies for Inkwisp ASR engine (CUDA 13 + CPU ONNX Runtime)
+# Uses system CUDA 13 + cuDNN 9 libraries when present (e.g. /opt/cuda/lib64, /usr/lib/libcudnn.so.9).
+numpy==2.6.0
+huggingface-hub==2.8.0
+onnxruntime-gpu==1.32.0
+onnx-asr @ git+https://github.com/istupakov/onnx-asr.git@306c9db69592f8cb623d4a0a90eb4ff0165bff3e
