@@ -25,6 +25,7 @@ import {
     normalizePasteChord,
 } from '../gnome-extension/inkwisp-dock@inkwisp.app/protocol.js';
 import { DockRenderer } from '../gnome-extension/inkwisp-dock@inkwisp.app/renderer.js';
+import { verifyDeliveryTarget } from '../gnome-extension/inkwisp-dock@inkwisp.app/focus.js';
 
 let passed = 0;
 let failed = 0;
@@ -212,6 +213,36 @@ test('delivery safety gate enforces lock, sensitive, focus drift, editable check
     // 7. Chord spelling normalization
     assert(normalizePasteChord('ctrl+shift+v', false) === 'ctrl_shift_v', 'ctrl+shift+v');
     assert(normalizePasteChord('ctrl_v', true) === 'ctrl_v', 'explicit ctrl_v');
+});
+
+test('focus.js verifyDeliveryTarget catches same-window target_key switches and sensitive fields', () => {
+    const startSnap = {
+        window_id: 101,
+        app_id: 'org.gnome.Ptyxis',
+        is_terminal: true,
+        is_editable: true,
+        is_sensitive: false,
+        screen_locked: false,
+        editable_confidence: 'confirmed',
+        editable_source: 'wayland_text_input',
+        target_key: 'win:101:im:1',
+    };
+
+    // Exact match -> Ptyxis Ctrl+Shift+V allowed
+    const ok = verifyDeliveryTarget(startSnap, { ...startSnap });
+    assert(ok.allowClipboard && ok.allowPaste && ok.pasteChord === 'ctrl_shift_v', 'confirmed Ptyxis match');
+
+    // Same window but different editable control (target_key switched) -> copy only!
+    const drifted = verifyDeliveryTarget(startSnap, { ...startSnap, target_key: 'win:101:im:2' });
+    assert(drifted.allowClipboard && !drifted.allowPaste && drifted.pasteChord === 'none', 'same-window control drift copies only');
+
+    // Sensitive/password focus -> hard cancel (zero clipboard, zero paste)
+    const sensitive = verifyDeliveryTarget(startSnap, { ...startSnap, is_sensitive: true, is_editable: false });
+    assert(!sensitive.allowClipboard && !sensitive.allowPaste, 'sensitive focus hard cancels');
+
+    // Screen locked -> hard cancel (zero clipboard, zero paste)
+    const locked = verifyDeliveryTarget(startSnap, { ...startSnap, screen_locked: true });
+    assert(!locked.allowClipboard && !locked.allowPaste, 'screen lock hard cancels');
 });
 
 test('NDJSON framer handles split chunks, bursts, invalid JSON, and 64KiB line limit', () => {

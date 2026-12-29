@@ -97,6 +97,7 @@ export class InkwispBridge {
 
         this._activeSessionId = 0;
         this._activeState = 'idle';
+        this._sessionStartSnapshot = null;
         this._pendingDeliverySources = new Set();
         this._virtualKeyboard = null;
 
@@ -109,7 +110,10 @@ export class InkwispBridge {
     setFocusProvider(provider) {
         if (this._focusProviderDisconnect) {
             try {
-                this._focusProviderDisconnect();
+                if (typeof this._focusProviderDisconnect === 'function')
+                    this._focusProviderDisconnect();
+                else if (typeof this._focusProviderDisconnect.disconnect === 'function')
+                    this._focusProviderDisconnect.disconnect();
             } catch {
                 // ignore cleanup errors
             }
@@ -126,6 +130,12 @@ export class InkwispBridge {
     start() {
         this._destroyed = false;
         this._connectFocusWatchers();
+        if (this._focusProvider && !this._focusProviderDisconnect &&
+            typeof this._focusProvider.watchFocusChanges === 'function') {
+            this._focusProviderDisconnect = this._focusProvider.watchFocusChanges(snap => {
+                this._handleFocusOrLockChanged(snap);
+            });
+        }
         this._scheduleConnect(0);
     }
 
@@ -212,6 +222,8 @@ export class InkwispBridge {
         if (this.isScreenLocked())
             return false;
         const focus = this.captureFocusSnapshot();
+        if (this._activeState === 'idle')
+            this._sessionStartSnapshot = focus;
         return this.send(buildActionMessage('toggle', focus, { source }));
     }
 
@@ -219,6 +231,7 @@ export class InkwispBridge {
         if (this.isScreenLocked())
             return false;
         const focus = this.captureFocusSnapshot();
+        this._sessionStartSnapshot = focus;
         return this.send(buildActionMessage('start', focus, { source, mode }));
     }
 
@@ -229,6 +242,7 @@ export class InkwispBridge {
 
     sendCancel(reason = 'user_cancel', source = 'dock_click') {
         this._clearPendingDeliveries();
+        this._sessionStartSnapshot = null;
         return this.send(buildCancelMessage(this._activeSessionId, reason, source));
     }
 
@@ -318,7 +332,10 @@ export class InkwispBridge {
         }
         if (this._focusProviderDisconnect) {
             try {
-                this._focusProviderDisconnect();
+                if (typeof this._focusProviderDisconnect === 'function')
+                    this._focusProviderDisconnect();
+                else if (typeof this._focusProviderDisconnect.disconnect === 'function')
+                    this._focusProviderDisconnect.disconnect();
             } catch {
                 // ignore
             }
@@ -438,6 +455,7 @@ export class InkwispBridge {
 
         if (wasConnected) {
             this._activeState = 'idle';
+            this._sessionStartSnapshot = null;
             this._onConnectedChanged(false);
         }
 
@@ -515,9 +533,20 @@ export class InkwispBridge {
             return;
 
         if (evt === 'state') {
+            const prevState = this._activeState;
+            const prevSession = this._activeSessionId;
             if (msg.session_id !== undefined)
                 this._activeSessionId = Number(msg.session_id) || 0;
             this._activeState = String(msg.state || 'idle');
+
+            // Ensure we have a start snapshot even when recording was initiated externally (e.g. CLI)
+            if (this._activeState === 'listening' &&
+                (prevState !== 'listening' || this._activeSessionId !== prevSession || !this._sessionStartSnapshot)) {
+                if (!this._sessionStartSnapshot)
+                    this._sessionStartSnapshot = this.captureFocusSnapshot();
+            } else if (this._activeState === 'idle' || this._activeState === 'cancelled') {
+                this._sessionStartSnapshot = null;
+            }
             this._onStateEvent(msg);
         } else if (evt === 'audio') {
             this._onAudioEvent(msg);
@@ -535,17 +564,75 @@ export class InkwispBridge {
         const deliveryMode = this._getDeliveryMode();
         if (this._focusProvider && typeof this._focusProvider.verifyDeliveryTarget === 'function') {
             try {
-                const verdict = this._focusProvider.verifyDeliveryTarget(request.expected_window_id, snap);
+                const reqWinId = Number(request.expected_window_id ?? 0);
+                // Prefer full start snapshot (captures original target_key for same-window control switches!)
+                const expectedTarget = (this._sessionStartSnapshot &&
+                    (reqWinId <= 0 || this._sessionStartSnapshot.window_id === reqWinId))
+                    ? this._sessionStartSnapshot
+                    : reqWinId;
+
+                const verdict = this._focusProvider.verifyDeliveryTarget(expectedTarget, snap);
                 if (verdict && typeof verdict === 'object') {
-                    const effectiveSnap = {
-                        ...snap,
-                        screen_locked: snap.screen_locked || verdict.reason === 'screen_locked',
-                        is_sensitive: snap.is_sensitive || verdict.reason === 'sensitive_window',
-                        is_editable: verdict.allowPaste,
-                        editable_confidence: verdict.allowPaste ? 'confirmed' : (verdict.reason || 'non_editable'),
-                        paste_chord: verdict.pasteChord || snap.paste_chord,
+                    // Enforce focus.js fail-closed hard cancels (screen_locked / sensitive_focus)
+                    if (!verdict.allowClipboard) {
+                        const isLock = verdict.reason === 'screen_locked';
+                        return {
+                            allowClipboard: false,
+                            allowPaste: false,
+                            pasteChord: 'none',
+                            ackOutcome: 'cancelled',
+                            replyOutcome: isLock ? 'cancelled_screen_locked' : 'cancelled_sensitive',
+                            detail: verdict.reason ?? 'cancelled',
+                        };
+                    }
+
+                    if (!request || typeof request.text !== 'string' || request.text.length === 0) {
+                        return {
+                            allowClipboard: false,
+                            allowPaste: false,
+                            pasteChord: 'none',
+                            ackOutcome: 'cancelled',
+                            replyOutcome: 'cancelled',
+                            detail: 'empty',
+                        };
+                    }
+
+                    const wantsPaste = deliveryMode !== 'copy-only' &&
+                        request.action !== 'copy_only' &&
+                        request.paste !== false;
+
+                    if (!wantsPaste) {
+                        return {
+                            allowClipboard: true,
+                            allowPaste: false,
+                            pasteChord: 'none',
+                            ackOutcome: 'copied',
+                            replyOutcome: 'copied_only',
+                            detail: deliveryMode === 'copy-only' ? 'user_copy_only' : null,
+                        };
+                    }
+
+                    if (!verdict.allowPaste || !verdict.pasteChord || verdict.pasteChord === 'none') {
+                        const drifted = verdict.reason === 'focus_changed' ||
+                            verdict.reason === 'target_focus_changed';
+                        return {
+                            allowClipboard: true,
+                            allowPaste: false,
+                            pasteChord: 'none',
+                            ackOutcome: 'copied',
+                            replyOutcome: drifted ? 'copied_focus_changed' : 'copied_only',
+                            detail: verdict.reason ?? 'not_editable',
+                        };
+                    }
+
+                    return {
+                        allowClipboard: true,
+                        allowPaste: true,
+                        pasteChord: verdict.pasteChord === 'ctrl_shift_v' ? 'ctrl_shift_v' : 'ctrl_v',
+                        ackOutcome: 'pasted',
+                        replyOutcome: 'pasted',
+                        detail: null,
                     };
-                    return evaluateDeliverySafety(request, effectiveSnap, { deliveryMode });
                 }
             } catch (e) {
                 console.warn(`Inkwisp Dock: focus provider verification failed: ${e.message}`);

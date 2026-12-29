@@ -19,6 +19,7 @@ import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { InkwispBridge, resolveSocketPath } from './bridge.js';
+import * as Focus from './focus.js';
 import { DockRenderer } from './renderer.js';
 import { CANVAS_HEIGHT, CANVAS_WIDTH, DockState } from './state.js';
 
@@ -74,7 +75,6 @@ export default class InkwispDockExtension extends Extension {
         this._paintContainer.add_child(this._drawingArea);
 
         Main.layoutManager.addChrome(this._paintContainer, {
-            affectsInputRegion: false,
             affectsStruts: false,
             trackFullscreen: false,
         });
@@ -103,13 +103,13 @@ export default class InkwispDockExtension extends Extension {
         });
 
         Main.layoutManager.addChrome(this._hitActor, {
-            affectsInputRegion: true,
             affectsStruts: false,
             trackFullscreen: false,
         });
 
-        // 3. Connect private Unix socket bridge
+        // 3. Connect private Unix socket bridge (wired synchronously to focus.js!)
         this._bridge = new InkwispBridge({
+            focusProvider: Focus,
             getSocketPath: () => resolveSocketPath(this._settings.get_string('socket-path')),
             getShortcut: () => {
                 const list = this._settings.get_strv(KEYBINDING_NAME);
@@ -222,22 +222,6 @@ export default class InkwispDockExtension extends Extension {
 
     async _wireOptionalModules() {
         const extDir = this.dir;
-
-        // Optional focus.js owned by focus_engineer
-        if (extDir.get_child('focus.js').query_exists(null)) {
-            try {
-                const mod = await import('./focus.js');
-                if (!this._bridge)
-                    return; // disabled while importing
-                this._focusModule = mod;
-                const provider = typeof mod.createFocusProvider === 'function'
-                    ? mod.createFocusProvider()
-                    : mod;
-                this._bridge.setFocusProvider(provider);
-            } catch (e) {
-                console.warn(`Inkwisp Dock: failed loading focus.js: ${e.message}`);
-            }
-        }
 
         // Optional copilot.js owned by copilot_engineer
         if (extDir.get_child('copilot.js').query_exists(null)) {
