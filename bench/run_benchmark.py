@@ -630,6 +630,209 @@ def run_per_clip_cli(
     }
 
 
+def run_transcribe_cli_batch(
+    cmd: list[str],
+    entries: list[dict[str, Any]],
+    *,
+    warmup_clips: int,
+    repeats: int,
+    device_label: str,
+    quantization_label: str,
+) -> dict[str, Any]:
+    """Run transcribe.cpp transcribe-cli in warm persistent --batch --batch-jsonl --batch-size 1 mode."""
+    import tempfile
+
+    gpu_before = query_gpu_snapshot()
+    warmup_candidates = [e for e in entries if e["subset"] != "silence_edge" and e["duration_s"] <= 10.0] or entries
+    warmup_list = [warmup_candidates[i % len(warmup_candidates)] for i in range(warmup_clips)]
+    timed_list: list[tuple[int, dict[str, Any]]] = []
+    for rep in range(repeats):
+        for clip in entries:
+            timed_list.append((rep, clip))
+
+    with tempfile.NamedTemporaryFile("w", suffix=".list", delete=False, encoding="utf-8") as tf:
+        batch_list_path = Path(tf.name)
+        for clip in warmup_list:
+            tf.write(clip["_abs_wav"] + "\n")
+        for _, clip in timed_list:
+            tf.write(clip["_abs_wav"] + "\n")
+
+    full_cmd = cmd + ["--batch", str(batch_list_path), "--batch-jsonl", "--batch-size", "1"]
+    t_spawn = time.perf_counter()
+    proc = subprocess.Popen(
+        full_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+
+    load_ms: float | None = None
+    cold_ready_ms: float | None = None
+    peak_hwm_kb = 0
+    peak_rss_kb = 0
+    peak_pid_vram = 0
+    rows: list[dict[str, Any]] = []
+    t_last_line = t_spawn
+
+    try:
+        for line in proc.stdout:
+            now = time.perf_counter()
+            s = line.strip()
+            if not s.startswith("{"):
+                continue
+            obj = json.loads(s)
+            if obj.get("type") == "batch_header":
+                load_ms = obj.get("load_ms")
+                cold_ready_ms = round((now - t_spawn) * 1000.0, 2)
+                t_last_line = now
+                continue
+            wall_ms = round((now - t_last_line) * 1000.0, 2)
+            rows.append({"wall_ms": wall_ms, "obj": obj})
+            st = read_proc_status_kb(proc.pid)
+            if st["vm_hwm_kb"] and st["vm_hwm_kb"] > peak_hwm_kb:
+                peak_hwm_kb = st["vm_hwm_kb"]
+            if st["vm_rss_kb"] and st["vm_rss_kb"] > peak_rss_kb:
+                peak_rss_kb = st["vm_rss_kb"]
+            # Sample nvidia-smi VRAM only during warmup so timed clip wall_ms is unpolluted
+            if len(rows) <= max(1, len(warmup_list)):
+                vram = query_gpu_pid_vram_mib(proc.pid)
+                if vram > peak_pid_vram:
+                    peak_pid_vram = vram
+                t_last_line = time.perf_counter()
+            else:
+                t_last_line = now
+    finally:
+        proc.wait(timeout=30)
+        stderr_out = proc.stderr.read().strip()
+        batch_list_path.unlink(missing_ok=True)
+
+    gpu_after_sweep = query_gpu_snapshot()
+    if proc.returncode != 0:
+        raise RuntimeError(f"transcribe-cli exited rc={proc.returncode}:\n{stderr_out[-1500:]}")
+
+    # Parse verified active backend from stderr logs
+    verified_backend = device_label
+    weights_info = ""
+    for ln in stderr_out.splitlines():
+        if "using selected" in ln or "using backend" in ln:
+            verified_backend = ln.split("cohere_v2:")[-1].strip()
+        elif "weights copied:" in ln or "weights:" in ln:
+            weights_info = ln.split("cohere_v2:")[-1].strip()
+
+    warmup_rows = rows[: len(warmup_list)]
+    timed_rows = rows[len(warmup_list) :]
+
+    warmup_runs = []
+    for clip, wrow in zip(warmup_list, warmup_rows):
+        obj = wrow["obj"]
+        infer_ms = round(
+            float(obj.get("mel_ms") or 0.0) + float(obj.get("encode_ms") or 0.0) + float(obj.get("decode_ms") or 0.0),
+            2,
+        )
+        warmup_runs.append(
+            {
+                "clip_id": clip["id"],
+                "duration_s": clip["duration_s"],
+                "wall_ms": wrow["wall_ms"],
+                "infer_ms": infer_ms,
+                "mel_ms": obj.get("mel_ms"),
+                "encode_ms": obj.get("encode_ms"),
+                "decode_ms": obj.get("decode_ms"),
+            }
+        )
+
+    predictions: list[dict[str, Any]] = []
+    for idx, (rep, clip) in enumerate(timed_list):
+        if idx < len(timed_rows):
+            row = timed_rows[idx]
+            obj = row["obj"]
+            err = obj.get("error")
+            mel_ms = obj.get("mel_ms")
+            enc_ms = obj.get("encode_ms")
+            dec_ms = obj.get("decode_ms")
+            infer_ms = (
+                round(float(mel_ms or 0.0) + float(enc_ms or 0.0) + float(dec_ms or 0.0), 2)
+                if (mel_ms is not None or enc_ms is not None or dec_ms is not None)
+                else None
+            )
+            predictions.append(
+                {
+                    "repeat": rep,
+                    "id": clip["id"],
+                    "subset": clip["subset"],
+                    "duration_bucket": clip["duration_bucket"],
+                    "duration_s": clip["duration_s"],
+                    "accent": clip.get("accent"),
+                    "style": clip.get("style"),
+                    "reference": clip["reference"],
+                    "hypothesis": obj.get("text", ""),
+                    "wall_ms": row["wall_ms"],
+                    "infer_ms": infer_ms,
+                    "mel_ms": mel_ms,
+                    "encode_ms": enc_ms,
+                    "decode_ms": dec_ms,
+                    "ok": err is None,
+                    "error": err,
+                    "chunks": 1,
+                    "used_vad": False,
+                    "speech_detected": None,
+                }
+            )
+        else:
+            predictions.append(
+                {
+                    "repeat": rep,
+                    "id": clip["id"],
+                    "subset": clip["subset"],
+                    "duration_bucket": clip["duration_bucket"],
+                    "duration_s": clip["duration_s"],
+                    "accent": clip.get("accent"),
+                    "style": clip.get("style"),
+                    "reference": clip["reference"],
+                    "hypothesis": "",
+                    "wall_ms": 0.0,
+                    "infer_ms": None,
+                    "ok": False,
+                    "error": "missing batch output row",
+                    "chunks": 0,
+                    "used_vad": False,
+                    "speech_detected": None,
+                }
+            )
+
+    ready_payload = {
+        "event": "ready",
+        "ok": True,
+        "backend": "transcribe.cpp",
+        "device": device_label,
+        "provider": verified_backend,
+        "quantization": quantization_label,
+        "load_ms": load_ms,
+        "weights_info": weights_info,
+    }
+    return {
+        "timing_regime": "warm_persistent_worker",
+        "cold_start": {
+            "cold_ready_ms": cold_ready_ms,
+            "worker_reported_load_ms": load_ms,
+            "first_warmup_clip_wall_ms": warmup_runs[0]["wall_ms"] if warmup_runs else None,
+            "ready_payload": ready_payload,
+        },
+        "warmup_runs": warmup_runs,
+        "memory": {
+            "worker_rss_after_sweep_kb": peak_rss_kb or None,
+            "worker_hwm_peak_kb": peak_hwm_kb or None,
+            "gpu_before": gpu_before,
+            "gpu_after_sweep": gpu_after_sweep,
+            "worker_gpu_vram_peak_mib": peak_pid_vram,
+        },
+        "predictions": predictions,
+        "worker_stderr_tail": stderr_out[-2000:] if stderr_out else "",
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run isolated ASR benchmark on the Inkwisp public corpus.")
     parser.add_argument("--run-id", required=True, help="Unique label for this benchmark run")
@@ -640,6 +843,7 @@ def main() -> int:
             "inkwisp-engine-serve",
             "inkwisp-engine-oneshot",
             "inkwisp-runtime",
+            "transcribe-cli-batch",
             "worker-jsonl",
             "cli-template",
             "onnx-asr-direct",
@@ -665,6 +869,8 @@ def main() -> int:
     parser.add_argument("--stdout-format", default="json", choices=["json", "text"])
     parser.add_argument("--raw", action="store_true", help="Pass --raw to inkwisp-runtime")
     parser.add_argument("--standalone", action="store_true", help="Pass --standalone to inkwisp-runtime")
+    parser.add_argument("--device-label", default="unknown", help="Device label for transcribe-cli-batch")
+    parser.add_argument("--quant-label", default="unknown", help="Quantization label for transcribe-cli-batch")
 
     # onnx-asr-direct flags
     parser.add_argument("--python", default=sys.executable, help="Python executable for onnx-asr-direct")
@@ -763,6 +969,17 @@ def main() -> int:
             stdout_format="json",
             warmup_clips=0 if args.standalone else args.warmup_clips,
             repeats=args.repeats,
+        )
+    elif args.adapter == "transcribe-cli-batch":
+        if not args.cmd:
+            raise SystemExit("--cmd is required for transcribe-cli-batch")
+        run_data = run_transcribe_cli_batch(
+            shlex.split(args.cmd),
+            entries,
+            warmup_clips=args.warmup_clips,
+            repeats=args.repeats,
+            device_label=args.device_label,
+            quantization_label=args.quant_label,
         )
     elif args.adapter == "cli-template":
         if not args.cmd:
