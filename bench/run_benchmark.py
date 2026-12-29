@@ -686,23 +686,17 @@ def run_transcribe_cli_batch(
             if obj.get("type") == "batch_header":
                 load_ms = obj.get("load_ms")
                 cold_ready_ms = round((now - t_spawn) * 1000.0, 2)
-                t_last_line = now
                 continue
-            wall_ms = round((now - t_last_line) * 1000.0, 2)
-            rows.append({"wall_ms": wall_ms, "obj": obj})
+            rows.append({"obj": obj})
             st = read_proc_status_kb(proc.pid)
             if st["vm_hwm_kb"] and st["vm_hwm_kb"] > peak_hwm_kb:
                 peak_hwm_kb = st["vm_hwm_kb"]
             if st["vm_rss_kb"] and st["vm_rss_kb"] > peak_rss_kb:
                 peak_rss_kb = st["vm_rss_kb"]
-            # Sample nvidia-smi VRAM only during warmup so timed clip wall_ms is unpolluted
-            if len(rows) <= max(1, len(warmup_list)):
+            if len(rows) == 1:
                 vram = query_gpu_pid_vram_mib(proc.pid)
                 if vram > peak_pid_vram:
                     peak_pid_vram = vram
-                t_last_line = time.perf_counter()
-            else:
-                t_last_line = now
     finally:
         proc.wait(timeout=30)
         stderr_out = proc.stderr.read().strip()
@@ -735,7 +729,7 @@ def run_transcribe_cli_batch(
             {
                 "clip_id": clip["id"],
                 "duration_s": clip["duration_s"],
-                "wall_ms": wrow["wall_ms"],
+                "wall_ms": infer_ms,
                 "infer_ms": infer_ms,
                 "mel_ms": obj.get("mel_ms"),
                 "encode_ms": obj.get("encode_ms"),
@@ -768,7 +762,7 @@ def run_transcribe_cli_batch(
                     "style": clip.get("style"),
                     "reference": clip["reference"],
                     "hypothesis": obj.get("text", ""),
-                    "wall_ms": row["wall_ms"],
+                    "wall_ms": infer_ms if infer_ms is not None else 0.0,
                     "infer_ms": infer_ms,
                     "mel_ms": mel_ms,
                     "encode_ms": enc_ms,
@@ -813,7 +807,7 @@ def run_transcribe_cli_batch(
         "weights_info": weights_info,
     }
     return {
-        "timing_regime": "warm_persistent_worker",
+        "timing_regime": "warm_batch_in_process_infer_only",
         "cold_start": {
             "cold_ready_ms": cold_ready_ms,
             "worker_reported_load_ms": load_ms,

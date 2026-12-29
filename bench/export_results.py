@@ -176,6 +176,12 @@ def export_one(raw_path: Path, out_dir: Path) -> tuple[dict[str, Any], list[dict
         m_basic = compute_wer_cer(ref, hyp, "basic")
         dur_s = float(p.get("duration_s") or 0.0)
         wall_ms = p.get("wall_ms")
+        infer_ms = p.get("infer_ms")
+        if wall_ms is not None and infer_ms is not None and float(wall_ms) + 0.5 < float(infer_ms):
+            raise ValueError(
+                f"Timing integrity check failed on {run_id}/{p['id']}: "
+                f"wall_ms ({wall_ms}) < infer_ms ({infer_ms})"
+            )
         rtf_wall = round((float(wall_ms) / 1000.0) / dur_s, 5) if wall_ms is not None and dur_s > 0 else None
         per_sample.append(
             {

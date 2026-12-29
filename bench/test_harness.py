@@ -35,7 +35,10 @@ for line in sys.stdin:
         break
     wav = req["wav_path"]
     text = "" if "silence" in wav else "hello world"
-    print(json.dumps({"id": req["id"], "ok": True, "text": text, "infer_ms": 5.0}), flush=True)
+    t0 = time.perf_counter()
+    time.sleep(0.005)
+    infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    print(json.dumps({"id": req["id"], "ok": True, "text": text, "infer_ms": infer_ms}), flush=True)
 """
 
 
@@ -128,6 +131,20 @@ class TestBenchmarkHarness(unittest.TestCase):
             exported_text = (export_dir / "mock_test.csv").read_text(encoding="utf-8")
             self.assertIn("speech_1", exported_text)
             self.assertNotIn("/home/", exported_text)
+
+            # Verify exporter rejects invalid wall_ms < infer_ms
+            bad_doc = json.loads(out_json.read_text(encoding="utf-8"))
+            bad_doc["predictions"][0]["wall_ms"] = 1.0
+            bad_doc["predictions"][0]["infer_ms"] = 25.0
+            bad_json = root / "bad_result.json"
+            bad_json.write_text(json.dumps(bad_doc), encoding="utf-8")
+            bad_proc = subprocess.run(
+                [sys.executable, str(BENCH_DIR / "export_results.py"), str(bad_json), "--out-dir", str(export_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_proc.returncode, 0)
+            self.assertIn("Timing integrity check failed", bad_proc.stderr)
 
 
 if __name__ == "__main__":
