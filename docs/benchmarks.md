@@ -1,16 +1,16 @@
 # Inkwisp ASR & Performance Benchmarks
 
-This document reports reproducible offline ASR accuracy, latency, memory, and hardware telemetry benchmarks for Inkwisp on a real Linux laptop, backed by sanitized per-sample CSV and JSON proof files in [`bench/results/`](../bench/results/).
+This document reports reproducible offline ASR accuracy, latency, memory, and hardware telemetry benchmarks for Inkwisp on a real Linux laptop, backed by sanitized per-sample CSV and JSON proof files in [`bench/results/`](https://github.com/AdarshJ173/inkwisp/tree/main/bench/results).
 
-## Executive Summary & Selected Configuration
+## Executive Summary & Recommended Configuration
 
-- **Selected production default**: **`inkwisp-native-engine`** ([`handy-computer/transcribe.cpp`](https://github.com/handy-computer/transcribe.cpp) `v0.6.0`) running pinned [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) GGUF **`Q4_K_M`** ([`handy-computer/cohere-transcribe-2.0-nano-gguf`](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf), rev `e964315c3683c5c767418452ccce0819f455ac11`, Apache-2.0) on **`vulkan:dgpu`** (NVIDIA GeForce RTX 4050 Laptop GPU) in English **`clean`** mode.
-- **End-to-end Inkwisp application performance (all 40 clips, 366.16 s, 926 normalized reference words)**:
-  - **Warm speech latency**: **`p50 = 33.76 ms`**, **`p95 = 298.79 ms`**, aggregate **`RTF = 0.0072` (`138.4x` real-time)**. For short utterances (`<4 s`), end-to-end latency including CLI launch, Unix socket IPC, silence gating, and GPU inference is **`p50 = 24.27 ms` / `p95 = 31.80 ms`**.
+- **Recommended on this laptop**: **`inkwisp-native-engine`** ([`handy-computer/transcribe.cpp`](https://github.com/handy-computer/transcribe.cpp) `v0.6.0`) running pinned [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) GGUF **`Q4_K_M`** ([`handy-computer/cohere-transcribe-2.0-nano-gguf`](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf), rev `e964315c3683c5c767418452ccce0819f455ac11`, Apache-2.0) on **`vulkan:dgpu`** (NVIDIA GeForce RTX 4050 Laptop GPU) in English **`clean`** mode.
+- **WAV-to-text via CLI/daemon performance (all 40 clips, 366.16 s, 926 normalized reference words; excludes microphone capture and GUI paste, which are measured in separate QA)**:
+  - **Warm speech WAV-to-text latency**: **`p50 = 33.76 ms`**, **`p95 = 298.79 ms`**, aggregate **`RTF = 0.0072` (`138.4x` real-time)**. For short utterances (`<4 s`), WAV-to-text latency via CLI/daemon (covering CLI launch, Unix socket IPC, silence gating, and GPU inference, not measured release-to-paste) is **`p50 = 24.27 ms` / `p95 = 31.80 ms`**.
   - **Cold daemon startup**: **`531.5 ms`** (`7.1 MiB` Rust daemon RSS, `512–639 MiB` engine RSS, `447 MiB` peak GPU VRAM on `Q4_K_M` vs `2,372 MiB` on ONNX CUDA `FP16`).
-  - **Accuracy**: **`1.94%` micro-WER (`open_asr`)** in `clean` mode (`0.64%` LibriSpeech clean, `5.81%` Monsoon `en-IN`, `1.22%` UK/IE dialects, `0.34%` on `>35 s` passages) and **`1.73%` micro-WER** in `verbatim` mode — **0.00% WER loss between `Q4_K_M`, `Q8_0`, ONNX `INT8`, and ONNX `FP16`** across all 926 reference words.
+  - **Accuracy**: **`1.94%` micro-WER (`open_asr`)** in `clean` mode (`0.64%` LibriSpeech clean, `5.81%` Monsoon `en-IN`, `1.22%` UK/IE dialects, `0.34%` on `>35 s` passages) and **`1.73%` micro-WER** in `verbatim` mode, with **0.00% WER loss between `Q4_K_M`, `Q8_0`, ONNX `INT8`, and ONNX `FP16`** across all 926 reference words.
   - **Silence safety**: **`0/3` hallucinated clips (`0` words)** gated in **`1.18 ms`** median wall time.
-- **Device selection semantics**: Explicit `--device vulkan:dgpu` is **strict** per [`native/README.md`](../native/README.md) (it errors explicitly rather than silently falling back). Automatic hardware fallback (`vulkan:dgpu -> vulkan:igpu -> cpu`) occurs **only** when `--device auto` is configured.
+- **Device selection semantics**: Explicit `--device vulkan:dgpu` is **strict** per [`native/README.md`](https://github.com/AdarshJ173/inkwisp/blob/main/native/README.md) (it fails fast rather than silently falling back). Automatic hardware fallback (`vulkan:dgpu -> cuda [when built] -> vulkan:igpu -> cpu`) occurs **only** when `--device auto` is configured.
 
 ## Test Hardware & Telemetry Limitations
 
@@ -27,7 +27,7 @@ All measurements were collected directly on a local x86_64 Linux laptop with no 
 - **CPU package energy (RAPL)**: `/sys/class/powercap/intel-rapl:0/energy_uj` returns `Permission denied` for non-root users; direct package Joules/Wh are not measured.
 - **Battery discharge power**: The test machine remained connected to AC mains (`AC0/online = 1`, `BAT0/power_now = 0`), so battery discharge wattage is unavailable.
 - **dGPU instantaneous power**: `nvidia-smi` reports transient anomalous wattage when the hybrid dGPU wakes from idle P8 (observed `588 W / 75 W` idle spike vs `11.77 W` at P0), so instantaneous wattage is omitted.
-- **AMD Ryzen AI NPU**: `/dev/accel/accel0` (Strix Point `aie2p`) is blocked for unprivileged execution on this host (8 MiB `RLIMIT_MEMLOCK`, missing XRT/VitisAI EP, ABI mismatch); see [`docs/acceleration.md`](./acceleration.md). Zero simulated or CPU-fallback NPU numbers are included here.
+- **AMD Ryzen AI NPU**: `/dev/accel/accel0` (Strix Point `aie2p`) is blocked for unprivileged execution on this host (8 MiB `RLIMIT_MEMLOCK`, missing XRT/VitisAI EP, ABI mismatch); see [`docs/acceleration.md`](https://github.com/AdarshJ173/inkwisp/blob/main/docs/acceleration.md). Zero simulated or CPU-fallback NPU numbers are included here.
 - **Verified proxies reported**: Active hardware provider verification (`ready` payload / ORT `get_providers()` / Vulkan device strings), per-process GPU VRAM (`nvidia-smi --query-compute-apps`), directly observed GPU temperatures (`temperature.gpu`, parsed as float °C on driver `620.85.02`), peak host RSS (`VmHWM` from `/proc/<pid>/status`), `/proc/loadavg`, synchronous wall-clock latency, and Real-Time Factor (RTF).
 
 ## Public Benchmark Corpus (`inkwisp-public-asr-bench-v1`)
@@ -63,17 +63,17 @@ Note: `open_asr` normalization expands English contractions (e.g., `i'm` -> `i a
   - `basic` (strict surface): Lowercase and punctuation removal preserving contractions and surface digits.
   - `no_fillers` (diagnostic only): `open_asr` minus hesitation tokens (`uh`, `um`, `ahh`, `aah`, `ah`, `er`, `erm`, `hm`, `hmm`), used strictly to separate intentional `clean`-mode disfluency cleanup on spontaneous `monsoon_en_in` speech from transcription errors.
 - **Same-mode policy**: `verbatim` runs are compared directly against `verbatim` runs (`1.73%`), and `clean` runs directly against `clean` runs (`1.94%`), with explicit mode labels in every table and CSV row.
-- **Synchronous timing integrity**: Every published run in [`bench/results/`](../bench/results/) uses strictly synchronous request-response timing (persistent worker `serve --stdio` or live daemon CLI `inkwisp transcribe-file`), cold startup is separated from warm transcription (`warmup_clips=3`), and `bench/export_results.py` enforces `wall_ms >= infer_ms` on every single clip row (`520/520` rows verified across 13 full-corpus runs).
+- **Synchronous timing integrity**: Every published run in [`bench/results/`](https://github.com/AdarshJ173/inkwisp/tree/main/bench/results) uses strictly synchronous request-response timing (persistent worker `serve --stdio` or live daemon CLI `inkwisp transcribe-file`), cold startup is separated from warm transcription (`warmup_clips=3`), and `bench/export_results.py` enforces `wall_ms >= infer_ms` on every single clip row (`520/520` rows verified across 13 full-corpus runs).
 
 ## Measured Results (All 40 Clips, Full Corpus)
 
-All 13 published runs evaluated the **complete 40-clip corpus** (`is_full_corpus=true`, `0` failed clips). End-to-end application runs (Rust daemon + CLI + Unix IPC + silence gate + pause-aware chunking) are separated from model-only persistent worker runs.
+All 13 published runs evaluated the **complete 40-clip corpus** (`is_full_corpus=true`, `0` failed clips). WAV-to-text CLI/daemon runs (Rust daemon + CLI + Unix IPC + silence gate + pause-aware chunking; excluding mic capture and GUI paste) are separated from model-only persistent worker runs.
 
-### Table 1A: End-to-End Inkwisp Application (`inkwisp transcribe-file` via Warm Rust Daemon)
+### Table 1A: WAV-to-Text via CLI & Warm Rust Daemon (`inkwisp transcribe-file`, Not Measured Release-to-Paste)
 
 | Run ID | Backend & Verified Provider | Quant | Mode | Daemon Cold Start (ms) | Warm p50 (ms) | Warm p95 (ms) | Agg RTF (RTFx) | All Speech WER (`open_asr`) | LibriSpeech WER | Monsoon en-IN WER | UK/IE WER | Long >35s WER | Silence Halluc. | Engine Peak RSS (MiB) |
 | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | ---: |
-| **`e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean`** (Selected) | Native `vulkan:dgpu` (Vulkan RTX 4050) | `q4_k_m` | `clean` | 531.5 | **33.76** | **298.79** | **0.0072 (138.4x)** | **1.94%** | **0.64%** | 5.81% | 1.22% | 0.34% | **0/3 (0w)** | 639.4 |
+| **`e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean`** (Recommended on this laptop) | Native `vulkan:dgpu` (Vulkan RTX 4050) | `q4_k_m` | `clean` | 531.5 | **33.76** | **298.79** | **0.0072 (138.4x)** | **1.94%** | **0.64%** | 5.81% | 1.22% | 0.34% | **0/3 (0w)** | 639.4 |
 | `e2e_runtime_cuda_fp16_verbatim` | ONNX `cuda` (`CUDAExecutionProvider`) | `fp16` | `verbatim` | ~1950 | 132.47 | 430.43 | 0.0185 (54.16x) | 1.73% | 0.96% | 4.56% | 1.22% | 0.34% | 0/3 (0w) | 2346.0 |
 
 Note: Daemon RSS for the Rust runtime itself was `7.1 MiB` (`7,280 KiB`) on `e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean`.
@@ -150,24 +150,24 @@ Notice why `clean` mode shows `1.94%` vs `verbatim` `1.73%`: on spontaneous `mon
 
 ## Published Raw Proof Artifacts (`bench/results/`)
 
-Every run above has sanitized per-sample CSV and JSON files committed under [`bench/results/`](../bench/results/) containing clip ID, subset, duration, verified provider, reference & hypothesis text, S/D/I counts, `open_asr`/`basic` WER, CER, `wall_ms`, `infer_ms`, `rtf_wall`, chunk count, and silence-detection flags:
+Every run above has sanitized per-sample CSV and JSON files committed under [`bench/results/`](https://github.com/AdarshJ173/inkwisp/tree/main/bench/results) containing clip ID, subset, duration, verified provider, reference & hypothesis text, S/D/I counts, `open_asr`/`basic` WER, CER, `wall_ms`, `infer_ms`, `rtf_wall`, chunk count, and silence-detection flags:
 
-- Consolidated summary: [`bench/results/summary.csv`](../bench/results/summary.csv) and [`bench/results/summary.json`](../bench/results/summary.json)
-- Selected End-to-End candidate: [`e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean.csv`](../bench/results/e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean.csv) / [`.json`](../bench/results/e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean.json)
+- Consolidated summary: [`bench/results/summary.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/summary.csv) and [`bench/results/summary.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/summary.json)
+- Recommended on this laptop (WAV-to-text via CLI/daemon): [`e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/e2e_runtime_native_vulkan_rtx4050_q4_k_m_clean.json)
 - Native synchronous worker (`inkwisp-native-engine serve --stdio`):
-  - [`native_worker_vulkan_rtx4050_q4_k_m_clean.csv`](../bench/results/native_worker_vulkan_rtx4050_q4_k_m_clean.csv) / [`.json`](../bench/results/native_worker_vulkan_rtx4050_q4_k_m_clean.json)
-  - [`native_worker_vulkan_rtx4050_q4_k_m_clean_coldcache.csv`](../bench/results/native_worker_vulkan_rtx4050_q4_k_m_clean_coldcache.csv) / [`.json`](../bench/results/native_worker_vulkan_rtx4050_q4_k_m_clean_coldcache.json)
-  - [`native_worker_vulkan_rtx4050_q4_k_m_verbatim.csv`](../bench/results/native_worker_vulkan_rtx4050_q4_k_m_verbatim.csv) / [`.json`](../bench/results/native_worker_vulkan_rtx4050_q4_k_m_verbatim.json)
-  - [`native_worker_vulkan_rtx4050_q8_0_clean.csv`](../bench/results/native_worker_vulkan_rtx4050_q8_0_clean.csv) / [`.json`](../bench/results/native_worker_vulkan_rtx4050_q8_0_clean.json)
-  - [`native_worker_vulkan_igpu880m_q4_k_m_clean.csv`](../bench/results/native_worker_vulkan_igpu880m_q4_k_m_clean.csv) / [`.json`](../bench/results/native_worker_vulkan_igpu880m_q4_k_m_clean.json)
-  - [`native_worker_cpu_q8_0_clean.csv`](../bench/results/native_worker_cpu_q8_0_clean.csv) / [`.json`](../bench/results/native_worker_cpu_q8_0_clean.json)
-- ONNX synchronous worker & E2E baseline (`inkwisp-engine serve --stdio` & `inkwisp daemon`):
-  - [`onnx_cuda_fp16_verbatim.csv`](../bench/results/onnx_cuda_fp16_verbatim.csv) / [`.json`](../bench/results/onnx_cuda_fp16_verbatim.json)
-  - [`onnx_cuda_fp16_clean.csv`](../bench/results/onnx_cuda_fp16_clean.csv) / [`.json`](../bench/results/onnx_cuda_fp16_clean.json)
-  - [`e2e_runtime_cuda_fp16_verbatim.csv`](../bench/results/e2e_runtime_cuda_fp16_verbatim.csv) / [`.json`](../bench/results/e2e_runtime_cuda_fp16_verbatim.json)
-  - [`onnx_cpu_int8_verbatim.csv`](../bench/results/onnx_cpu_int8_verbatim.csv) / [`.json`](../bench/results/onnx_cpu_int8_verbatim.json)
-  - [`onnx_cpu_int8_clean.csv`](../bench/results/onnx_cpu_int8_clean.csv) / [`.json`](../bench/results/onnx_cpu_int8_clean.json)
-  - [`onnx_hybrid_fp16_verbatim.csv`](../bench/results/onnx_hybrid_fp16_verbatim.csv) / [`.json`](../bench/results/onnx_hybrid_fp16_verbatim.json)
+  - [`native_worker_vulkan_rtx4050_q4_k_m_clean.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_rtx4050_q4_k_m_clean.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_rtx4050_q4_k_m_clean.json)
+  - [`native_worker_vulkan_rtx4050_q4_k_m_clean_coldcache.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_rtx4050_q4_k_m_clean_coldcache.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_rtx4050_q4_k_m_clean_coldcache.json)
+  - [`native_worker_vulkan_rtx4050_q4_k_m_verbatim.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_rtx4050_q4_k_m_verbatim.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_rtx4050_q4_k_m_verbatim.json)
+  - [`native_worker_vulkan_rtx4050_q8_0_clean.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_rtx4050_q8_0_clean.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_rtx4050_q8_0_clean.json)
+  - [`native_worker_vulkan_igpu880m_q4_k_m_clean.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_igpu880m_q4_k_m_clean.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_vulkan_igpu880m_q4_k_m_clean.json)
+  - [`native_worker_cpu_q8_0_clean.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_cpu_q8_0_clean.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/native_worker_cpu_q8_0_clean.json)
+- ONNX synchronous worker & CLI/daemon baseline (`inkwisp-engine serve --stdio` & `inkwisp daemon`):
+  - [`onnx_cuda_fp16_verbatim.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_cuda_fp16_verbatim.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_cuda_fp16_verbatim.json)
+  - [`onnx_cuda_fp16_clean.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_cuda_fp16_clean.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_cuda_fp16_clean.json)
+  - [`e2e_runtime_cuda_fp16_verbatim.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/e2e_runtime_cuda_fp16_verbatim.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/e2e_runtime_cuda_fp16_verbatim.json)
+  - [`onnx_cpu_int8_verbatim.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_cpu_int8_verbatim.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_cpu_int8_verbatim.json)
+  - [`onnx_cpu_int8_clean.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_cpu_int8_clean.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_cpu_int8_clean.json)
+  - [`onnx_hybrid_fp16_verbatim.csv`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_hybrid_fp16_verbatim.csv) / [`.json`](https://github.com/AdarshJ173/inkwisp/blob/main/bench/results/onnx_hybrid_fp16_verbatim.json)
 
 ## Reproducing the Benchmark
 
