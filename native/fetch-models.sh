@@ -13,7 +13,7 @@ VARIANTS=()
 
 usage() {
     cat <<'EOF'
-Usage: fetch-models.sh [--verify-only] [q8_0] [q4_k_m] [f16] [bf16]
+Usage: fetch-models.sh [--verify-only] [--models-dir PATH] [--variant NAME ...] [q8_0] [q4_k_m] [f16] [bf16]
 
 Downloads and SHA-256 verifies pinned Cohere Transcribe 2.0 Nano GGUF files
 into ${INKWISP_MODELS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/inkwisp/models}/cohere-transcribe-2.0-nano-gguf.
@@ -25,6 +25,26 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --verify-only)
             VERIFY_ONLY=1
+            shift
+            ;;
+        --models-dir)
+            [[ $# -ge 2 ]] || { echo "error: --models-dir requires a value" >&2; exit 2; }
+            MODELS_ROOT="$2"
+            MODEL_DIR="$MODELS_ROOT/cohere-transcribe-2.0-nano-gguf"
+            shift 2
+            ;;
+        --models-dir=*)
+            MODELS_ROOT="${1#*=}"
+            MODEL_DIR="$MODELS_ROOT/cohere-transcribe-2.0-nano-gguf"
+            shift
+            ;;
+        --variant)
+            [[ $# -ge 2 ]] || { echo "error: --variant requires a value" >&2; exit 2; }
+            VARIANTS+=("${2,,}")
+            shift 2
+            ;;
+        --variant=*)
+            VARIANTS+=("${1#*=}")
             shift
             ;;
         -h|--help)
