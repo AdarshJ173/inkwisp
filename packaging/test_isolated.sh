@@ -13,8 +13,11 @@ if [[ "${1:-}" == "--fixture" ]]; then
   MODE="fixture"
 elif [[ "${1:-}" == "--real" ]]; then
   MODE="real"
+elif [[ "${1:-}" == "--real-native" ]]; then
+  MODE="real-native"
 fi
 
+ORIG_HOME="${HOME}"
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -48,7 +51,21 @@ pass "GSettings enabled-extensions array helper preserves sibling entries"
 #    otherwise an isolated temp copy with minimal realistic stubs).
 TEST_REPO=""
 IS_REAL=0
-if [[ "$MODE" != "fixture" \
+NATIVE_ONLY=0
+if [[ "$MODE" == "real-native" ]]; then
+  [[ -f "${REPO_ROOT}/Cargo.toml" && -f "${REPO_ROOT}/native/manifest.json" && -f "${REPO_ROOT}/dock/gnome-extension/${INKWISP_EXT_UUID}/extension.js" ]] \
+    || fail "--real-native requested, but Cargo.toml / native/ / dock/ are not all present."
+  TEST_REPO="$REPO_ROOT"
+  IS_REAL=1
+  NATIVE_ONLY=1
+  if [[ -z "${INKWISP_BINARY:-}" && -x "${REPO_ROOT}/target/release/inkwisp" ]]; then
+    export INKWISP_BINARY="${REPO_ROOT}/target/release/inkwisp"
+  fi
+  if [[ -z "${INKWISP_NATIVE_BINARY:-}" && -x "${ORIG_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine" ]]; then
+    export INKWISP_NATIVE_BINARY="${ORIG_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine"
+  fi
+  pass "Running isolated native-only packaging test against real repo components"
+elif [[ "$MODE" != "fixture" \
       && -f "${REPO_ROOT}/Cargo.toml" \
       && ( -f "${REPO_ROOT}/engine/pyproject.toml" || -f "${REPO_ROOT}/engine/scripts/install_env.sh" ) \
       && -f "${REPO_ROOT}/dock/gnome-extension/${INKWISP_EXT_UUID}/metadata.json" \
@@ -57,6 +74,9 @@ if [[ "$MODE" != "fixture" \
   IS_REAL=1
   if [[ -z "${INKWISP_BINARY:-}" && -x "${REPO_ROOT}/target/release/inkwisp" ]]; then
     export INKWISP_BINARY="${REPO_ROOT}/target/release/inkwisp"
+  fi
+  if [[ -z "${INKWISP_NATIVE_BINARY:-}" && -x "${ORIG_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine" ]]; then
+    export INKWISP_NATIVE_BINARY="${ORIG_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine"
   fi
   pass "Running isolated packaging test against real repo components"
 else
@@ -250,6 +270,7 @@ PY
 
 # Test fresh install (with systemd unit verification).
 # In --real mode skip remote model download so validation stays fast and offline.
+if [[ "$NATIVE_ONLY" == "0" ]]; then
 FRESH_FLAGS=(--prefix "$PREFIX" --no-enable)
 if [[ "$IS_REAL" == "1" ]]; then
   FRESH_FLAGS+=(--skip-model-download)
@@ -339,6 +360,7 @@ PY
   [[ "$copilot_enabled" == "true" ]] || fail "Expected copilot-key-enabled=true, got: $copilot_enabled"
   pass "All 9 GNOME extension modules (including Copilot/focus/prefs) and 7 schema keys validated"
 fi
+fi
 
 # Test ONNX CUDA install auto-pairs device=cuda and quantization=fp16 (never cpu/int8) in fixture mode.
 if [[ "$IS_REAL" == "0" ]]; then
@@ -386,6 +408,43 @@ if [[ "$IS_REAL" == "0" || -x "${REPO_ROOT}/native/build.sh" || -n "${INKWISP_NA
     assert_file "${NAT_HOME}/.cache/inkwisp/models/cohere-transcribe-2.0-nano-gguf/cohere-transcribe-2.0-nano-Q8_0.gguf"
     grep -qx 'vulkan=on cuda=off' "${NAT_HOME}/.cache/inkwisp/native-build/build-flags.txt" \
       || fail "Native Vulkan install passed wrong build flags"
+  else
+    # Verify real native worker info --json matches native/manifest.json and isolated XDG_CACHE_HOME,
+    # and verify inkwisp doctor --json resolves the isolated native binary + all 9 Copilot/dock modules.
+    nat_info="$("${NAT_ENV[@]}" "${NAT_PREFIX}/bin/inkwisp-native-engine" info --json)"
+    python3 - "$nat_info" "${REPO_ROOT}/native/manifest.json" "${NAT_HOME}/.cache/inkwisp/models" <<'PY'
+import json
+import sys
+
+info = json.loads(sys.argv[1])
+manifest = json.loads(open(sys.argv[2], "r", encoding="utf-8").read())
+expected_models_dir = sys.argv[3]
+
+if info.get("backend") != "native":
+    raise SystemExit(f"unexpected backend: {info.get('backend')!r}")
+if info.get("models_dir") != expected_models_dir:
+    raise SystemExit(f"models_dir mismatch: {info.get('models_dir')} != {expected_models_dir}")
+if info.get("gguf_revision") != manifest["model"]["gguf_revision"]:
+    raise SystemExit(f"gguf_revision mismatch: {info.get('gguf_revision')} != {manifest['model']['gguf_revision']}")
+if not info.get("backends_available", {}).get("vulkan"):
+    raise SystemExit("native worker missing Vulkan backend")
+PY
+    nat_doc="$("${NAT_ENV[@]}" PATH="${NAT_PREFIX}/bin:/usr/bin:/bin" "${NAT_PREFIX}/bin/inkwisp" doctor --json || true)"
+    python3 - "$nat_doc" "${NAT_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine" <<'PY'
+import json
+import sys
+
+doc = json.loads(sys.argv[1])
+eng = [c for c in doc.get("checks", []) if c.get("name") == "engine_binary"]
+if not eng or eng[0].get("status") != "ok" or sys.argv[2] not in eng[0].get("detail", ""):
+    raise SystemExit(f"native doctor check failed: {eng}")
+PY
+    NAT_EXT_DEST="${NAT_HOME}/.local/share/gnome-shell/extensions/${INKWISP_EXT_UUID}"
+    for req_js in extension.js prefs.js copilot.js copilot-state.js focus.js bridge.js protocol.js renderer.js state.js; do
+      assert_file "${NAT_EXT_DEST}/${req_js}"
+    done
+    assert_file "${NAT_EXT_DEST}/schemas/gschemas.compiled"
+    pass "Real native worker info --json, doctor discovery, and all 9 Copilot/dock modules verified"
   fi
   pass "Native Vulkan Q8_0 install verified with zero Python venv"
 
@@ -424,6 +483,16 @@ EOF
   assert_absent "${NAT_HOME}/.cache/inkwisp"
   assert_absent "${NAT_HOME}/.config/inkwisp"
   pass "Native uninstall removes binary + build cache while preserving/purging GGUF models cleanly"
+fi
+
+if [[ "$NATIVE_ONLY" == "1" ]]; then
+  if command -v fish >/dev/null 2>&1; then
+    fish -c "'${TEST_REPO}/install.sh' --help >/dev/null"
+    fish -c "'${TEST_REPO}/uninstall.sh' --help >/dev/null"
+    pass "install.sh and uninstall.sh run cleanly from fish shell"
+  fi
+  echo "ALL ISOLATED NATIVE PACKAGING TESTS PASSED."
+  exit 0
 fi
 
 # Test non-clobbering update (user config.toml & cached models survive reinstall).
