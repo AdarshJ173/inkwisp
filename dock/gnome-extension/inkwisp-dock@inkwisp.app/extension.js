@@ -22,11 +22,13 @@ import { InkwispBridge, resolveSocketPath } from './bridge.js';
 import { CopilotController } from './copilot.js';
 import * as Focus from './focus.js';
 import { DockRenderer } from './renderer.js';
-import { CANVAS_HEIGHT, CANVAS_WIDTH, DockState } from './state.js';
+import { CANVAS_HEIGHT, CANVAS_WIDTH, DockState, TARGETS } from './state.js';
 
 const KEYBINDING_NAME = 'toggle-shortcut';
 const A11Y_SCHEMA = 'org.gnome.desktop.a11y.interface';
 const INTERFACE_SCHEMA = 'org.gnome.desktop.interface';
+const REC_LED_SIZE = 6;
+const LISTENING_WATCHDOG_MS = 1000;
 
 export default class InkwispDockExtension extends Extension {
     enable() {
@@ -39,29 +41,35 @@ export default class InkwispDockExtension extends Extension {
             idleVisibility: this._settings.get_string('idle-visibility'),
             reducedMotion: this._computeReducedMotion(),
             fullscreenActive: false,
+            overviewActive: Boolean(Main.overview?.visible),
         });
         this._renderer = new DockRenderer();
 
         this._frameTimerId = 0;
         this._frameIntervalMs = 0;
+        this._watchdogTimerId = 0;
         this._escapeAction = Meta.KeyBindingAction.NONE;
         this._escapeBindingName = '';
         this._escapeActivatedId = 0;
         this._keybindingRegistered = false;
+        this._unredirectDisabled = false;
         this._copilotController = null;
 
         this._settingsSignals = [];
         this._systemSignals = [];
         this._shellSignals = [];
         this._lastHitRectKey = '';
+        this._lastErrorPillKey = '';
+        this._lastRecLedKey = '';
 
-        // 1. Build non-input-affecting OLED paint container + St.DrawingArea
+        // 1. Build non-input-affecting OLED paint container + St.DrawingArea above top_window_group
         this._paintContainer = new St.Widget({
             style_class: 'inkwisp-dock-paint-container',
             reactive: false,
             can_focus: false,
             width: CANVAS_WIDTH,
             height: CANVAS_HEIGHT,
+            visible: !this._state.isVisuallyEmpty(),
         });
 
         this._drawingArea = new St.DrawingArea({
@@ -76,10 +84,20 @@ export default class InkwispDockExtension extends Extension {
         });
         this._paintContainer.add_child(this._drawingArea);
 
-        Main.layoutManager.addChrome(this._paintContainer, {
-            affectsStruts: false,
-            trackFullscreen: false,
+        this._addTopChrome(this._paintContainer);
+
+        // 1b. Independent passive recording LED widget tied strictly to confirmed `listening` state.
+        // Decoupled from Cairo waveform amplitude, audio callbacks, mute, hover, and animation timers.
+        // Hosts the single #ff3b30 recording dot in GNOME Shell (Cairo suppresses duplicate dot).
+        this._recLed = new St.Widget({
+            style_class: 'inkwisp-dock-rec-led',
+            reactive: false,
+            can_focus: false,
+            width: REC_LED_SIZE,
+            height: REC_LED_SIZE,
+            visible: false,
         });
+        this._addTopChrome(this._recLed);
 
         // 2. Build tight curve-hugging reactive hit target (transparent outer corners remain click-through!)
         this._hitActor = new St.Widget({
@@ -87,6 +105,7 @@ export default class InkwispDockExtension extends Extension {
             reactive: true,
             can_focus: false,
             track_hover: true,
+            visible: false,
             accessible_role: Atk.Role.PUSH_BUTTON,
             accessible_name: this._state.getAccessibleLabel(),
         });
@@ -95,19 +114,29 @@ export default class InkwispDockExtension extends Extension {
         });
         this._hitEnterId = this._hitActor.connect('enter-event', () => {
             this._state.setHovered(true);
+            this._syncUnredirect();
             this._ensureAnimationRunning();
             return Clutter.EVENT_PROPAGATE;
         });
         this._hitLeaveId = this._hitActor.connect('leave-event', () => {
             this._state.setHovered(false);
+            this._syncUnredirect();
             this._ensureAnimationRunning();
             return Clutter.EVENT_PROPAGATE;
         });
 
-        Main.layoutManager.addChrome(this._hitActor, {
-            affectsStruts: false,
-            trackFullscreen: false,
+        this._addTopChrome(this._hitActor);
+
+        // 2b. Transient non-reactive error pill shown strictly on `state === 'error'`
+        // (zero text on idle/listening/transcribing/pasted/copied; never relies on GNOME notification banners)
+        this._errorLabel = new St.Label({
+            style_class: 'inkwisp-dock-error-pill',
+            reactive: false,
+            can_focus: false,
+            visible: false,
+            text: '',
         });
+        this._addTopChrome(this._errorLabel);
 
         // 3. Connect private Unix socket bridge (wired synchronously to focus.js!)
         this._bridge = new InkwispBridge({
@@ -121,6 +150,10 @@ export default class InkwispDockExtension extends Extension {
             onConnectedChanged: connected => {
                 this._state.setConnected(connected, this._nowMs());
                 this._syncEscapeGuard();
+                this._syncListeningWatchdog();
+                this._syncRecLed();
+                this._syncErrorPill();
+                this._syncUnredirect();
                 this._updateAccessibleLabel();
                 this._ensureAnimationRunning();
             },
@@ -128,8 +161,12 @@ export default class InkwispDockExtension extends Extension {
             onAudioEvent: msg => this._onDaemonAudio(msg),
             onHealthEvent: () => {},
             onScreenLockActive: () => {
-                this._state.setState('idle', this._nowMs());
+                this._state.setState('idle', this._nowMs(), { detail: null });
                 this._syncEscapeGuard();
+                this._syncListeningWatchdog();
+                this._syncRecLed();
+                this._syncErrorPill();
+                this._syncUnredirect();
                 this._updateAccessibleLabel();
                 this._ensureAnimationRunning();
             },
@@ -140,11 +177,17 @@ export default class InkwispDockExtension extends Extension {
         this._connectShellWatchers();
         this._syncKeybinding();
         this._reposition();
+        this._syncPaintVisibility();
         this._syncHitActor();
+        this._syncRecLed();
+        this._syncErrorPill();
+        this._syncUnredirect();
 
         this._bridge.start();
-        this._drawingArea.queue_repaint();
-        this._ensureAnimationRunning();
+        if (!this._state.isVisuallyEmpty()) {
+            this._drawingArea.queue_repaint();
+            this._ensureAnimationRunning();
+        }
 
         // 5. Enable native physical Copilot key controller synchronously
         this._copilotController = new CopilotController({
@@ -175,7 +218,9 @@ export default class InkwispDockExtension extends Extension {
      * Strictly synchronous full cleanup (GNOME Shell 51 forbids async disable()).
      */
     disable() {
+        this._stopListeningWatchdog();
         this._stopFrameTimer();
+        this._restoreUnredirect();
         this._disconnectEscapeGuard();
         this._unregisterKeybinding();
 
@@ -205,6 +250,12 @@ export default class InkwispDockExtension extends Extension {
             obj.disconnect(sigId);
         this._shellSignals = [];
 
+        if (this._errorLabel) {
+            this._removeChrome(this._errorLabel);
+            this._errorLabel.destroy();
+            this._errorLabel = null;
+        }
+
         if (this._hitActor) {
             if (this._hitButtonId)
                 this._hitActor.disconnect(this._hitButtonId);
@@ -215,9 +266,15 @@ export default class InkwispDockExtension extends Extension {
             this._hitButtonId = 0;
             this._hitEnterId = 0;
             this._hitLeaveId = 0;
-            Main.layoutManager.removeChrome(this._hitActor);
+            this._removeChrome(this._hitActor);
             this._hitActor.destroy();
             this._hitActor = null;
+        }
+
+        if (this._recLed) {
+            this._removeChrome(this._recLed);
+            this._recLed.destroy();
+            this._recLed = null;
         }
 
         if (this._drawingArea) {
@@ -228,7 +285,7 @@ export default class InkwispDockExtension extends Extension {
         }
 
         if (this._paintContainer) {
-            Main.layoutManager.removeChrome(this._paintContainer);
+            this._removeChrome(this._paintContainer);
             this._paintContainer.destroy();
             this._paintContainer = null;
         }
@@ -238,6 +295,22 @@ export default class InkwispDockExtension extends Extension {
         this._a11ySettings = null;
         this._ifaceSettings = null;
         this._settings = null;
+    }
+
+    _addTopChrome(actor) {
+        const params = { affectsStruts: false, trackFullscreen: false };
+        if (typeof Main.layoutManager?.addTopChrome === 'function')
+            Main.layoutManager.addTopChrome(actor, params);
+        else
+            Main.layoutManager.addChrome(actor, params);
+    }
+
+    _removeChrome(actor) {
+        try {
+            Main.layoutManager?.removeChrome?.(actor);
+        } catch {
+            // ignore during shell teardown
+        }
     }
 
     _nowMs() {
@@ -337,6 +410,30 @@ export default class InkwispDockExtension extends Extension {
         watch(Main.layoutManager, 'monitors-changed', () => {
             this._reposition();
             this._syncHitActor();
+            this._syncRecLed();
+            this._syncErrorPill();
+            if (this._paintContainer?.visible)
+                this._drawingArea?.queue_repaint();
+        });
+        watch(Main.layoutManager, 'startup-complete', () => {
+            this._reposition();
+            this._syncHitActor();
+            this._syncRecLed();
+            this._syncErrorPill();
+            if (this._paintContainer?.visible)
+                this._drawingArea?.queue_repaint();
+        });
+        watch(Main.overview, 'showing', () => {
+            if (this._state?.setOverviewActive(true)) {
+                this._syncHitActor();
+                this._ensureAnimationRunning();
+            }
+        });
+        watch(Main.overview, 'hidden', () => {
+            if (this._state?.setOverviewActive(false)) {
+                this._syncHitActor();
+                this._ensureAnimationRunning();
+            }
         });
         watch(global.display, 'in-fullscreen-changed', () => {
             this._syncFullscreen();
@@ -345,6 +442,8 @@ export default class InkwispDockExtension extends Extension {
             if (this._settings?.get_string('monitor-mode') === 'active') {
                 this._reposition();
                 this._syncHitActor();
+                this._syncRecLed();
+                this._syncErrorPill();
             }
             this._syncFullscreen();
         });
@@ -352,7 +451,17 @@ export default class InkwispDockExtension extends Extension {
         const themeCtx = St.ThemeContext.get_for_stage(global.stage);
         watch(themeCtx, 'notify::scale-factor', () => {
             this._reposition();
-            this._drawingArea?.queue_repaint();
+            this._syncRecLed();
+            this._syncErrorPill();
+            if (this._paintContainer?.visible)
+                this._drawingArea?.queue_repaint();
+        });
+        watch(this._drawingArea, 'notify::resource-scale', () => {
+            this._reposition();
+            this._syncRecLed();
+            this._syncErrorPill();
+            if (this._paintContainer?.visible)
+                this._drawingArea?.queue_repaint();
         });
     }
 
@@ -415,6 +524,85 @@ export default class InkwispDockExtension extends Extension {
         this._paintContainer.set_position(x, y);
         this._syncFullscreen();
         this._lastHitRectKey = '';
+        this._lastErrorPillKey = '';
+        this._lastRecLedKey = '';
+    }
+
+    _syncPaintVisibility() {
+        if (!this._paintContainer || !this._state)
+            return;
+        const locked = Boolean(this._bridge?.isScreenLocked?.());
+        const shouldShow = !locked && this._state.shouldBeVisible();
+        if (shouldShow) {
+            if (this._paintContainer.opacity !== 255)
+                this._paintContainer.opacity = 255;
+            if (!this._paintContainer.visible)
+                this._paintContainer.show();
+        } else if (this._paintContainer.visible) {
+            this._paintContainer.hide();
+        }
+    }
+
+    _syncRecLed() {
+        if (!this._recLed || !this._state)
+            return;
+        const show = this._state.state === 'listening' && !this._bridge?.isScreenLocked?.();
+        if (!show) {
+            if (this._recLed.visible)
+                this._recLed.hide();
+            this._lastRecLedKey = '';
+            return;
+        }
+        const effectivePeakH = Math.max(TARGETS.listening.peakH, this._state.anim.peakH);
+        const cx = (this._baseX ?? 0) + CANVAS_WIDTH * 0.5;
+        const iconY = (this._baseY ?? 0) + CANVAS_HEIGHT - effectivePeakH * 0.46;
+        const x = Math.round(cx - REC_LED_SIZE * 0.5);
+        const y = Math.round(iconY - REC_LED_SIZE * 0.5);
+        const key = `${x}:${y}`;
+        if (key !== this._lastRecLedKey) {
+            this._lastRecLedKey = key;
+            this._recLed.set_position(x, y);
+        }
+        if (this._recLed.opacity !== 255)
+            this._recLed.opacity = 255;
+        if (!this._recLed.visible)
+            this._recLed.show();
+    }
+
+    _syncListeningWatchdog() {
+        const shouldWatch = Boolean(
+            this._state?.state === 'listening' && !this._bridge?.isScreenLocked?.()
+        );
+        if (!shouldWatch) {
+            this._stopListeningWatchdog();
+            return;
+        }
+        if (this._watchdogTimerId)
+            return;
+        this._watchdogTimerId = GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT,
+            LISTENING_WATCHDOG_MS,
+            () => {
+                if (!this._state || this._state.state !== 'listening' || this._bridge?.isScreenLocked?.()) {
+                    this._watchdogTimerId = 0;
+                    return GLib.SOURCE_REMOVE;
+                }
+                // Guarantee active dock & passive recording LED remain pinned & repainting for the entire hold
+                this._syncPaintVisibility();
+                this._syncRecLed();
+                this._syncHitActor();
+                this._syncUnredirect();
+                this._ensureAnimationRunning();
+                return GLib.SOURCE_CONTINUE;
+            }
+        );
+    }
+
+    _stopListeningWatchdog() {
+        if (this._watchdogTimerId) {
+            GLib.Source.remove(this._watchdogTimerId);
+            this._watchdogTimerId = 0;
+        }
     }
 
     _syncFullscreen() {
@@ -424,6 +612,76 @@ export default class InkwispDockExtension extends Extension {
             this._syncHitActor();
             this._ensureAnimationRunning();
         }
+        this._syncUnredirect();
+    }
+
+    _syncUnredirect() {
+        const locked = Boolean(this._bridge?.isScreenLocked?.());
+        const isActive = Boolean(this._state && this._state.state !== 'idle' && !locked);
+        const needsCompositor = Boolean(
+            this._state &&
+            !locked &&
+            this._state.fullscreenActive &&
+            (isActive || (!this._state.isVisuallyEmpty() && this._state.hovered))
+        );
+        if (needsCompositor === this._unredirectDisabled)
+            return;
+        try {
+            if (needsCompositor) {
+                if (typeof global.compositor?.disable_unredirect === 'function') {
+                    global.compositor.disable_unredirect();
+                    this._unredirectDisabled = true;
+                }
+            } else {
+                this._restoreUnredirect();
+            }
+        } catch {
+            // ignore on compositors without unredirect API
+        }
+    }
+
+    _restoreUnredirect() {
+        if (!this._unredirectDisabled)
+            return;
+        this._unredirectDisabled = false;
+        try {
+            if (typeof global.compositor?.enable_unredirect === 'function')
+                global.compositor.enable_unredirect();
+        } catch {
+            // ignore
+        }
+    }
+
+    _syncErrorPill() {
+        if (!this._errorLabel || !this._state)
+            return;
+
+        const label = (this._bridge?.isScreenLocked?.()) ? '' : this._state.getErrorLabel();
+        if (!label) {
+            if (this._errorLabel.visible)
+                this._errorLabel.hide();
+            this._lastErrorPillKey = '';
+            return;
+        }
+
+        if (this._errorLabel.text !== label)
+            this._errorLabel.text = label;
+
+        const [, natW] = this._errorLabel.get_preferred_width(-1);
+        const [, natH] = this._errorLabel.get_preferred_height(natW);
+        const pillW = Math.max(88, Math.ceil(natW));
+        const pillH = Math.max(22, Math.ceil(natH));
+        const peakH = Math.max(TARGETS.error.peakH, Math.round(this._state.anim.peakH));
+
+        const x = Math.round((this._baseX ?? 0) + (CANVAS_WIDTH - pillW) / 2);
+        const y = Math.round((this._baseY ?? 0) + CANVAS_HEIGHT - peakH - pillH - 8);
+        const key = `${label}:${x}:${y}:${pillW}:${pillH}`;
+        if (key === this._lastErrorPillKey && this._errorLabel.visible)
+            return;
+        this._lastErrorPillKey = key;
+
+        this._errorLabel.set_position(x, y);
+        this._errorLabel.show();
     }
 
     _syncHitActor() {
@@ -465,7 +723,9 @@ export default class InkwispDockExtension extends Extension {
             } else if (st === 'listening') {
                 this._bridge.sendStop('dock_click');
             } else if (st === 'pasted' || st === 'copied' || st === 'error') {
-                this._state.setState('idle', this._nowMs());
+                this._state.setState('idle', this._nowMs(), { detail: null });
+                this._syncErrorPill();
+                this._syncUnredirect();
                 this._updateAccessibleLabel();
                 this._ensureAnimationRunning();
             }
@@ -495,8 +755,13 @@ export default class InkwispDockExtension extends Extension {
             engineReady: msg.engine_ready !== undefined ? Boolean(msg.engine_ready) : true,
         });
         this._copilotController?.syncDockState?.(this._state.state);
-        if (changed) {
+        if (changed || this._state.state === 'error' || this._state.state === 'listening') {
             this._syncEscapeGuard();
+            this._syncListeningWatchdog();
+            this._syncPaintVisibility();
+            this._syncRecLed();
+            this._syncErrorPill();
+            this._syncUnredirect();
             this._updateAccessibleLabel();
         }
         this._ensureAnimationRunning();
@@ -584,12 +849,30 @@ export default class InkwispDockExtension extends Extension {
         if (!this._state || !this._drawingArea)
             return;
 
-        this._drawingArea.queue_repaint();
+        const locked = Boolean(this._bridge?.isScreenLocked?.());
+        if (locked) {
+            this._stopFrameTimer();
+            this._syncPaintVisibility();
+            this._syncHitActor();
+            this._syncRecLed();
+            return;
+        }
+
+        if (this._state.shouldBeVisible()) {
+            // Show _paintContainer BEFORE queueing repaint so hidden -> active or hidden -> subtle paints frame 1
+            this._syncPaintVisibility();
+            this._drawingArea.queue_repaint();
+        } else if (this._paintContainer?.visible) {
+            // Run one final CLEAR repaint so the Cairo texture is 100% transparent before hiding
+            this._drawingArea.queue_repaint();
+        }
+
         const nextInterval = this._state.recommendedIntervalMs(this._nowMs());
 
         if (nextInterval === null) {
             this._stopFrameTimer();
             this._syncHitActor();
+            this._syncRecLed();
             return;
         }
 
@@ -598,12 +881,15 @@ export default class InkwispDockExtension extends Extension {
 
         this._stopFrameTimer();
         this._frameIntervalMs = nextInterval;
-        this._frameTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, nextInterval, () => {
-            if (!this._state || !this._drawingArea) {
+        this._frameTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, nextInterval, () => {
+            if (!this._state || !this._drawingArea || this._bridge?.isScreenLocked?.()) {
                 this._frameTimerId = 0;
                 this._frameIntervalMs = 0;
                 return GLib.SOURCE_REMOVE;
             }
+
+            if (this._state.shouldBeVisible() && !this._paintContainer?.visible)
+                this._syncPaintVisibility();
 
             this._drawingArea.queue_repaint();
             const wanted = this._state.recommendedIntervalMs(this._nowMs());
@@ -637,12 +923,31 @@ export default class InkwispDockExtension extends Extension {
         const timing = this._state.step(this._nowMs());
         const cr = area.get_context();
         const [surfaceW, surfaceH] = area.get_surface_size();
-        const themeCtx = St.ThemeContext.get_for_stage(global.stage);
-        const scale = Math.max(1, themeCtx?.scale_factor ?? (surfaceW / CANVAS_WIDTH));
+        // Keep Cairo drawing coordinates strictly matched to St.DrawingArea's surface coordinate
+        // space (`surfaceW / CANVAS_WIDTH`) so logical-scaling mode (`surfaceW = 320`, `device_scale = 2`)
+        // never double-scales geometry, while passing `resource_scale` for native HiDPI dot pitch.
+        const coordScale = surfaceW > 0 ? (surfaceW / CANVAS_WIDTH) : 1;
+        let resourceScale = 1;
+        try {
+            if (typeof area.get_resource_scale === 'function')
+                resourceScale = area.get_resource_scale();
+        } catch {
+            resourceScale = 1;
+        }
+        const pixelDensity = Math.max(
+            coordScale,
+            Number.isFinite(resourceScale) && resourceScale > 0 ? resourceScale : 1
+        );
 
-        this._renderer.render(cr, surfaceW, surfaceH, scale, this._state, timing);
+        this._renderer.render(cr, surfaceW, surfaceH, coordScale, this._state, timing, pixelDensity, {
+            drawListeningDot: !this._recLed,
+        });
         cr.$dispose();
 
+        this._syncPaintVisibility();
         this._syncHitActor();
+        this._syncRecLed();
+        this._syncErrorPill();
+        this._syncUnredirect();
     }
 }

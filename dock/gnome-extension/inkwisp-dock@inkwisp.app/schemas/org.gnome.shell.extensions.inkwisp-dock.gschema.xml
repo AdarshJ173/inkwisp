@@ -19,9 +19,9 @@
         <choice value="subtle"/>
         <choice value="hidden"/>
       </choices>
-      <default>'subtle'</default>
+      <default>'hidden'</default>
       <summary>Idle dock visibility</summary>
-      <description>Show the subtle resting bottom OLED notch when idle ('subtle') or hide completely until active ('hidden').</description>
+      <description>Hide the dock completely until active ('hidden', default) or show a subtle resting bottom OLED notch when idle ('subtle').</description>
     </key>
 
     <key name="motion-mode" type="s">

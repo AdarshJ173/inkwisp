@@ -6,8 +6,8 @@
  * GNOME Shell 51 and offline GJS unit/render tests.
  */
 
-export const CANVAS_WIDTH = 480;
-export const CANVAS_HEIGHT = 110;
+export const CANVAS_WIDTH = 320;
+export const CANVAS_HEIGHT = 76;
 
 // 4x4 Bayer Ordered Dithering Matrix (values in [0, 1))
 export const BAYER_4X4 = [
@@ -18,53 +18,97 @@ export const BAYER_4X4 = [
 ];
 
 // Target geometry & OLED hardware monochrome/accent palette per visual state.
-// Directly calibrated to the user's fluid OLED halftone bottom-notch reference.
+// Compact (~33% smaller than original 480x110 reference) preserving exact S-curve
+// proportions with legible, low-key dark-OLED separation at native 2x HiDPI.
 export const TARGETS = Object.freeze({
     idle: Object.freeze({
-        halfW: 112,
-        peakH: 20,
-        rimAlpha: 0.14,
-        cHi: [140, 140, 148],
-        cLo: [44, 44, 48],
+        halfW: 74,
+        peakH: 13,
+        rimAlpha: 0.22,
+        cHi: [182, 186, 198],
+        cLo: [68, 70, 80],
     }),
     listening: Object.freeze({
-        halfW: 185,
-        peakH: 58,
-        rimAlpha: 0.28,
+        halfW: 124,
+        peakH: 39,
+        rimAlpha: 0.50,
         cHi: [255, 255, 255],
-        cLo: [115, 115, 124],
+        cLo: [152, 156, 170],
     }),
     transcribing: Object.freeze({
-        halfW: 158,
-        peakH: 46,
-        rimAlpha: 0.26,
-        cHi: [244, 234, 222],
-        cLo: [145, 124, 104],
+        halfW: 106,
+        peakH: 31,
+        rimAlpha: 0.45,
+        cHi: [255, 244, 228],
+        cLo: [186, 156, 124],
     }),
     pasted: Object.freeze({
-        halfW: 148,
-        peakH: 44,
-        rimAlpha: 0.34,
+        halfW: 100,
+        peakH: 30,
+        rimAlpha: 0.50,
         cHi: [226, 255, 236],
         cLo: [48, 209, 88],
     }),
     copied: Object.freeze({
-        halfW: 148,
-        peakH: 44,
-        rimAlpha: 0.34,
+        halfW: 100,
+        peakH: 30,
+        rimAlpha: 0.50,
         cHi: [224, 246, 255],
         cLo: [90, 200, 250],
     }),
     error: Object.freeze({
-        halfW: 144,
-        peakH: 40,
-        rimAlpha: 0.32,
+        halfW: 96,
+        peakH: 28,
+        rimAlpha: 0.54,
         cHi: [255, 224, 222],
         cLo: [255, 69, 58],
     }),
 });
 
 export const VALID_VISUAL_STATES = Object.freeze(Object.keys(TARGETS));
+
+// Strict allowlist of non-verbose human error labels & accessible guidance.
+// Never echo arbitrary raw daemon detail strings or private content into UI/AT-SPI.
+export const ERROR_FEEDBACK = Object.freeze({
+    no_speech_recognized: Object.freeze({
+        label: 'No speech recognized',
+        accessible: 'Inkwisp Dock — No speech recognized. Hold the hotkey, speak clearly, then release.',
+    }),
+    microphone_silent: Object.freeze({
+        label: 'Microphone silent',
+        accessible: 'Inkwisp Dock — Microphone input was silent. Check your input device and mute state.',
+    }),
+    audio_capture_failed: Object.freeze({
+        label: 'Microphone unavailable',
+        accessible: 'Inkwisp Dock — Microphone capture failed. Check your input device and audio permissions.',
+    }),
+    clipboard_failed: Object.freeze({
+        label: 'Clipboard unavailable',
+        accessible: 'Inkwisp Dock — Could not copy transcript to clipboard.',
+    }),
+    engine_not_ready: Object.freeze({
+        label: 'Speech engine loading',
+        accessible: 'Inkwisp Dock — Speech recognition engine is still loading.',
+    }),
+    transcription_failed: Object.freeze({
+        label: 'Transcription failed',
+        accessible: 'Inkwisp Dock — Speech transcription failed. Try again.',
+    }),
+});
+
+const DEFAULT_ERROR_FEEDBACK = Object.freeze({
+    label: 'Dictation error',
+    accessible: 'Inkwisp Dock — Dictation error. Try again.',
+});
+
+export function resolveErrorFeedback(detail) {
+    if (typeof detail === 'string') {
+        const key = detail.trim().toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(ERROR_FEEDBACK, key))
+            return ERROR_FEEDBACK[key];
+    }
+    return DEFAULT_ERROR_FEEDBACK;
+}
 
 const AUDIO_STALE_MS = 280;
 const CONFIRM_FALLBACK_MS = 2500;
@@ -200,9 +244,10 @@ export class DockState {
         this.connected = false;
         this.handsFree = false;
 
-        this.idleVisibility = options.idleVisibility ?? 'subtle'; // 'subtle' | 'hidden'
+        this.idleVisibility = options.idleVisibility ?? 'hidden'; // 'hidden' | 'subtle'
         this.reducedMotion = Boolean(options.reducedMotion ?? false);
         this.fullscreenActive = Boolean(options.fullscreenActive ?? false);
+        this.overviewActive = Boolean(options.overviewActive ?? false);
         this.hovered = false;
         this.simulationMode = Boolean(options.simulationMode ?? false);
 
@@ -230,7 +275,7 @@ export class DockState {
 
     _shouldHideWhenIdle() {
         return this.state === 'idle' &&
-            (this.idleVisibility === 'hidden' || this.fullscreenActive);
+            (this.idleVisibility === 'hidden' || this.fullscreenActive || this.overviewActive);
     }
 
     _getEffectiveTarget() {
@@ -315,13 +360,23 @@ export class DockState {
         return true;
     }
 
+    setOverviewActive(active) {
+        const next = Boolean(active);
+        if (this.overviewActive === next)
+            return false;
+        this.overviewActive = next;
+        if (this.reducedMotion)
+            this.snapToTarget();
+        return true;
+    }
+
     setHovered(hovered) {
         const next = Boolean(hovered);
         if (this.hovered === next)
             return false;
         this.hovered = next;
         if (this.reducedMotion)
-            this.anim.hoverBoost = next ? 0.08 : 0;
+            this.anim.hoverBoost = next ? 0.10 : 0;
         return true;
     }
 
@@ -389,7 +444,7 @@ export class DockState {
         this.anim.cLo[1] = tgt.cLo[1];
         this.anim.cLo[2] = tgt.cLo[2];
         this.anim.energy = 0;
-        this.anim.hoverBoost = this.hovered && !this._shouldHideWhenIdle() ? 0.08 : 0;
+        this.anim.hoverBoost = this.hovered && !this._shouldHideWhenIdle() ? 0.10 : 0;
     }
 
     /**
@@ -411,13 +466,24 @@ export class DockState {
         const i1 = Math.min(len - 1, i0 + 1);
         const frac = fIdx - i0;
         const binVal = this._smoothBins[i0] * (1 - frac) + this._smoothBins[i1] * frac;
+        // Gentle perceptual curve lifts conversational laptop-mic speech without inflating silence floor
+        const shaped = binVal > 0.055 ? Math.pow(binVal, 0.72) : binVal;
         const env = Math.pow(Math.sin(clamp(nx, 0, 1) * Math.PI), 0.75);
-        return clamp(Math.max(0.05, binVal * (0.45 + 0.55 * env)), 0.05, 1.0);
+        return clamp(Math.max(0.05, shaped * (0.45 + 0.55 * env)), 0.05, 1.0);
+    }
+
+    _hasResidualAudio() {
+        for (let i = 0; i < this._smoothBins.length; i++) {
+            if (this._smoothBins[i] > 0.065)
+                return true;
+        }
+        return false;
     }
 
     /**
      * Advance state springs & audio smoothing to nowMs.
      * Also enforces the local fallback timeout if confirmation state lingers after disconnect.
+     * Never times out or hides an active `listening` hold.
      */
     step(nowMs) {
         const dtMs = Math.max(0, nowMs - this.lastStepMs);
@@ -425,7 +491,7 @@ export class DockState {
         const dtSec = dtMs * 0.001;
         const tSec = nowMs * 0.001;
 
-        // Local safety fallback if daemon disconnects mid-confirmation
+        // Local safety fallback if daemon disconnects mid-confirmation (NEVER during listening)
         if ((this.state === 'pasted' || this.state === 'copied' || this.state === 'error') &&
             !this.connected &&
             !this.simulationMode &&
@@ -466,29 +532,31 @@ export class DockState {
         if (this.reducedMotion) {
             this.anim.energy = this.state === 'listening' ? liveEnergy * 0.45 : 0;
             this.anim.halfW = tgt.halfW;
-            this.anim.peakH = tgt.peakH + (this.state === 'listening' ? this.anim.energy * 6 : 0);
+            this.anim.peakH = tgt.peakH + (this.state === 'listening' ? this.anim.energy * 4 : 0);
             this.anim.rimAlpha = tgt.rimAlpha;
             this.anim.horizonAlpha = tgt.horizonAlpha;
             for (let i = 0; i < 3; i++) {
                 this.anim.cHi[i] = tgt.cHi[i];
                 this.anim.cLo[i] = tgt.cLo[i];
             }
-            this.anim.hoverBoost = this.hovered && !this._shouldHideWhenIdle() ? 0.08 : 0;
+            this.anim.hoverBoost = this.hovered && !this._shouldHideWhenIdle() ? 0.10 : 0;
             return { tSec, elapsed };
         }
 
-        const ease = dtAlpha(0.10, dtSec || (1 / 60));
-        const energyEase = dtAlpha(0.18, dtSec || (1 / 60));
-        const colorEase = dtAlpha(0.09, dtSec || (1 / 60));
+        const dt = dtSec || (1 / 60);
+        const rising = tgt.peakH > this.anim.peakH + 0.5;
+        const ease = dtAlpha(rising ? 0.24 : 0.12, dt);
+        const energyEase = dtAlpha(0.22, dt);
+        const colorEase = dtAlpha(rising ? 0.18 : 0.10, dt);
 
         this.anim.energy = lerp(this.anim.energy, liveEnergy, energyEase);
         this.anim.halfW = lerp(this.anim.halfW, tgt.halfW, ease);
-        this.anim.peakH = lerp(this.anim.peakH, tgt.peakH + this.anim.energy * 12, ease);
+        this.anim.peakH = lerp(this.anim.peakH, tgt.peakH + this.anim.energy * 8, ease);
         this.anim.rimAlpha = lerp(this.anim.rimAlpha, tgt.rimAlpha, ease);
         this.anim.horizonAlpha = lerp(this.anim.horizonAlpha, tgt.horizonAlpha, ease);
         this.anim.hoverBoost = lerp(
             this.anim.hoverBoost,
-            (this.hovered && !this._shouldHideWhenIdle()) ? 0.08 : 0,
+            (this.hovered && !this._shouldHideWhenIdle()) ? 0.10 : 0,
             ease
         );
 
@@ -497,8 +565,8 @@ export class DockState {
             this.anim.cLo[i] = lerp(this.anim.cLo[i], tgt.cLo[i], colorEase);
         }
 
-        // Clamp tiny residual tails cleanly to 0 when hidden
-        if (this._shouldHideWhenIdle() && this.anim.peakH < 0.12 && this.anim.horizonAlpha < 0.01) {
+        // Clamp tiny residual tails cleanly to exact 0 when hidden so zero ghost line lingers
+        if (this._shouldHideWhenIdle() && this.anim.peakH < 0.22 && this.anim.horizonAlpha < 0.015) {
             this.anim.peakH = 0;
             this.anim.rimAlpha = 0;
             this.anim.horizonAlpha = 0;
@@ -518,7 +586,7 @@ export class DockState {
             return false;
         if (Math.abs(this.anim.horizonAlpha - tgt.horizonAlpha) > 0.008)
             return false;
-        const targetHover = (this.hovered && !this._shouldHideWhenIdle()) ? 0.08 : 0;
+        const targetHover = (this.hovered && !this._shouldHideWhenIdle()) ? 0.10 : 0;
         if (Math.abs(this.anim.hoverBoost - targetHover) > 0.004)
             return false;
         for (let i = 0; i < 3; i++) {
@@ -538,10 +606,11 @@ export class DockState {
             return null;
 
         if (this.reducedMotion) {
-            // In reduced motion, only redraw on active listening audio frames or while decaying
+            // In reduced motion, keep updating while audio frames are fresh or decaying;
+            // once settled in silence, park timer while keeping active curve & recording dot visible.
             if (this.state === 'listening') {
                 const audioFresh = (nowMs - this._lastAudioMs) <= AUDIO_STALE_MS;
-                return audioFresh ? 33 : null;
+                return (audioFresh || this._hasResidualAudio()) ? 33 : null;
             }
             return null;
         }
@@ -556,22 +625,30 @@ export class DockState {
     }
 
     isVisuallyEmpty() {
-        return this.anim.peakH <= 0.15 && this.anim.horizonAlpha <= 0.005;
+        return this.anim.peakH <= 0.22 && this.anim.horizonAlpha <= 0.015;
+    }
+
+    /**
+     * Whether the dock canvas should be shown (either target wants visibility, or
+     * collapse animation has not yet reached exact zero).
+     */
+    shouldBeVisible() {
+        return !this._shouldHideWhenIdle() || !this.isVisuallyEmpty();
     }
 
     /**
      * Tight logical-pixel bounding box of the active bell curve for click-through hit region.
-     * Transparent outer corners of the 480x110 canvas remain 100% click-through.
+     * Transparent outer corners of the 320x76 canvas remain 100% click-through.
      */
     getHitRect() {
         if (this.isVisuallyEmpty() || this._shouldHideWhenIdle())
             return { x: 0, y: CANVAS_HEIGHT, width: 0, height: 0 };
 
         const cx = CANVAS_WIDTH / 2;
-        const padX = 4;
-        const padTop = 4;
+        const padX = 3;
+        const padTop = 3;
         const w = Math.min(CANVAS_WIDTH, Math.ceil((this.anim.halfW + padX) * 2));
-        const h = Math.min(CANVAS_HEIGHT, Math.max(18, Math.ceil(this.anim.peakH + padTop)));
+        const h = Math.min(CANVAS_HEIGHT, Math.max(14, Math.ceil(this.anim.peakH + padTop)));
         return {
             x: Math.round(cx - w / 2),
             y: Math.round(CANVAS_HEIGHT - h),
@@ -581,7 +658,7 @@ export class DockState {
     }
 
     /**
-     * Exact point-in-curve check in logical canvas coordinates [0..480, 0..110].
+     * Exact point-in-curve check in logical canvas coordinates [0..320, 0..76].
      */
     isPointInsideCurve(lx, ly) {
         if (this.isVisuallyEmpty() || ly < 0 || ly > CANVAS_HEIGHT)
@@ -595,7 +672,17 @@ export class DockState {
     }
 
     /**
-     * Screen-reader accessible name (strictly non-visual; zero text is painted on canvas).
+     * Concise allowlisted visual label shown strictly on `error` state (empty on all other states).
+     * Never exposes raw/arbitrary error strings or private data.
+     */
+    getErrorLabel() {
+        if (this.state !== 'error')
+            return '';
+        return resolveErrorFeedback(this.detail).label;
+    }
+
+    /**
+     * Screen-reader accessible name (strictly non-visual; zero canvas text).
      */
     getAccessibleLabel() {
         switch (this.state) {
@@ -610,9 +697,7 @@ export class DockState {
         case 'copied':
             return 'Inkwisp Dock — Copied to clipboard.';
         case 'error':
-            return this.detail
-                ? `Inkwisp Dock — Error: ${this.detail}`
-                : 'Inkwisp Dock — Dictation error.';
+            return resolveErrorFeedback(this.detail).accessible;
         case 'idle':
         default:
             return 'Inkwisp Dock — Idle. Activate to start speech dictation.';

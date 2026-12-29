@@ -339,7 +339,7 @@ function benchState(name, spec, iterations = 300) {
 
 print(`Rendered ${renderedSurfaces.length} states + contact sheet to: ${outDir}`);
 print(`Preview strip: ${stripPath}`);
-print('\n=== 2x HiDPI (960x220 px) Cairo Frame-Time & Single-Core CPU Benchmark ===');
+print(`\n=== 2x HiDPI (${W}x${H} px) Cairo Frame-Time & Single-Core CPU Benchmark ===`);
 for (const idx of [0, 1, 2, 3, 4, 5, 7]) {
     const spec = CASES[idx];
     const b = benchState(spec.id, spec, 250);

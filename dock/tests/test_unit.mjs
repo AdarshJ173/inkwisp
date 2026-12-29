@@ -13,6 +13,7 @@ import {
     DockState,
     TARGETS,
     normalizeVisualState,
+    resolveErrorFeedback,
 } from '../gnome-extension/inkwisp-dock@inkwisp.app/state.js';
 import {
     MAX_LINE_BYTES,
@@ -66,13 +67,16 @@ test('state normalization covers all daemon aliases', () => {
     assert(normalizeVisualState('error') === 'error', 'error');
 });
 
-test('spring convergence reaches exact stt-dock reference geometry', () => {
+test('spring convergence reaches compact (~33% smaller) OLED geometry', () => {
+    assert(CANVAS_WIDTH === 320 && CANVAS_HEIGHT === 76, `compact canvas ${CANVAS_WIDTH}x${CANVAS_HEIGHT}`);
     const s = new DockState({ nowMs: 0 });
+    assert(s.idleVisibility === 'hidden', 'shipped default idleVisibility must be hidden');
+    assert(s.isVisuallyEmpty(), 'default hidden idle must start visually empty');
     s.setState('listening', 0);
     for (let t = 16; t <= 2000; t += 16)
         s.step(t);
     assert(Math.abs(s.anim.halfW - TARGETS.listening.halfW) < 0.5, `halfW=${s.anim.halfW}`);
-    assert(Math.abs(s.anim.peakH - (TARGETS.listening.peakH + 0.05 * 12)) < 0.8, `peakH=${s.anim.peakH}`);
+    assert(Math.abs(s.anim.peakH - (TARGETS.listening.peakH + 0.05 * 8)) < 0.8, `peakH=${s.anim.peakH}`);
     assert(s.anim.cHi[0] > 253, 'white highlight converged');
 });
 
@@ -108,18 +112,94 @@ test('reduced motion snaps geometry immediately and parks timer (0% idle CPU)', 
     assert(s.recommendedIntervalMs(100) === null, 'pasted reduced motion must stop timer');
 });
 
-test('hidden idle visibility collapses to zero hit rect and stops timer', () => {
-    const s = new DockState({ nowMs: 0, idleVisibility: 'hidden' });
+test('hidden idle visibility leaves zero hit rect, zero ghost tail, and stops timer', () => {
+    const s = new DockState({ nowMs: 0 });
+    assert(s.idleVisibility === 'hidden', 'default hidden');
     assert(s.isVisuallyEmpty(), 'starts visually empty');
+    assert(!s.shouldBeVisible(), 'shouldBeVisible false when settled hidden idle');
     assert(s.recommendedIntervalMs(0) === null, 'timer parked when hidden');
     const rect = s.getHitRect();
     assert(rect.width === 0 && rect.height === 0, 'hit rect empty when hidden');
 
-    // Becoming active immediately wakes up
+    // Toggling hidden -> subtle must mark shouldBeVisible BEFORE first step()
+    assert(s.setIdleVisibility('subtle'), 'switched to subtle');
+    assert(s.shouldBeVisible(), 'shouldBeVisible true immediately on hidden->subtle');
+    assert(s.setIdleVisibility('hidden'), 'switched back to hidden');
+    assert(!s.shouldBeVisible(), 'shouldBeVisible false again when still at 0');
+
+    // Becoming active immediately marks shouldBeVisible BEFORE first step()
     s.setState('listening', 100);
+    assert(s.shouldBeVisible(), 'shouldBeVisible true on frame 0 of listening');
     s.step(116);
     assert(s.recommendedIntervalMs(116) === 16, '60Hz active while listening');
     assert(s.getHitRect().width > 0, 'hit rect active while listening');
+
+    // Returning to idle settles cleanly to exact zero (zero ghost line)
+    s.setState('idle', 500);
+    for (let t = 516; t <= 3000; t += 16)
+        s.step(t);
+    assert(s.isVisuallyEmpty(), 'returns completely visually empty');
+    assert(s.anim.peakH === 0 && s.anim.horizonAlpha === 0 && s.anim.rimAlpha === 0, 'zero residual tails');
+    assert(s.getHitRect().width === 0 && s.getHitRect().height === 0, 'zero hit rect after collapse');
+    assert(s.recommendedIntervalMs(3000) === null, 'timer parked after collapse');
+});
+
+test('15s+ continuous listening hold persists across speech, silence, zero frames, and reduced motion', () => {
+    const s = new DockState({ nowMs: 0, idleVisibility: 'hidden', reducedMotion: false });
+    s.setConnected(true, 0);
+    s.setState('listening', 0);
+
+    const speechBins = Array.from({ length: 24 }, (_, i) => Math.max(0.05, 0.85 - i * 0.03));
+    const quietBins = new Array(24).fill(0);
+
+    for (let t = 16; t <= 15000; t += 16) {
+        if (t <= 3000 || (t >= 11000 && t <= 14000)) {
+            s.setAudioFrame({ bins: speechBins, rms: 0.35, energy: 0.72, speaking: true }, t);
+        } else if (t > 3000 && t <= 7000) {
+            // 4s complete digital silence frames
+            s.setAudioFrame({ bins: quietBins, rms: 0.0, energy: 0.0, speaking: false }, t);
+        }
+        // 7000..11000ms and 14000..15000ms: zero audio frames at all (stale)
+        s.step(t);
+
+        if (t >= 400) {
+            assert(s.state === 'listening', `must remain listening at ${t}ms`);
+            assert(!s.isVisuallyEmpty(), `must stay visible at ${t}ms`);
+            assert(s.anim.peakH >= TARGETS.listening.peakH - 0.5, `peakH collapsed at ${t}ms: ${s.anim.peakH}`);
+            assert(s.getHitRect().width > 0 && s.getHitRect().height > 0, `hit rect vanished at ${t}ms`);
+            assert(s.recommendedIntervalMs(t) === 16, `60Hz timer dropped at ${t}ms`);
+        }
+    }
+
+    // Reduced-motion + hidden-idle hold stays snapped at full active peakH through silence & zero frames
+    const sr = new DockState({ nowMs: 0, idleVisibility: 'hidden', reducedMotion: true });
+    sr.setConnected(true, 0);
+    sr.setState('listening', 0);
+    for (let t = 33; t <= 13000; t += 33) {
+        if (t <= 2000)
+            sr.setAudioFrame({ bins: speechBins, rms: 0.3, energy: 0.6, speaking: true }, t);
+        sr.step(t);
+        assert(sr.state === 'listening' && !sr.isVisuallyEmpty(), `reduced-motion visible at ${t}ms`);
+        assert(sr.anim.peakH >= TARGETS.listening.peakH, `reduced-motion peakH at ${t}ms: ${sr.anim.peakH}`);
+    }
+});
+
+test('allowlisted error labels surface no_speech_recognized & microphone_silent without leaking raw strings', () => {
+    assert(resolveErrorFeedback('no_speech_recognized').label === 'No speech recognized', 'no_speech_recognized');
+    assert(resolveErrorFeedback('microphone_silent').label === 'Microphone silent', 'microphone_silent');
+    assert(resolveErrorFeedback('secret private traceback /home/user').label === 'Dictation error', 'raw string sanitized');
+
+    const s = new DockState({ nowMs: 0 });
+    assert(s.getErrorLabel() === '', 'no error label when idle');
+    s.setState('listening', 10);
+    assert(s.getErrorLabel() === '', 'no error label when listening');
+    s.setState('error', 20, { detail: 'no_speech_recognized' });
+    assert(s.getErrorLabel() === 'No speech recognized', 'error label matches no_speech_recognized');
+    assert(s.getAccessibleLabel().includes('No speech recognized'), 'a11y guidance matches');
+    s.setState('error', 30, { detail: 'microphone_silent' });
+    assert(s.getErrorLabel() === 'Microphone silent', 'error label matches microphone_silent');
+    s.setState('idle', 40, { detail: null });
+    assert(s.getErrorLabel() === '', 'cleared back to idle');
 });
 
 test('subtle idle settles from 60Hz down to 15Hz low-power breathing', () => {
@@ -302,24 +382,43 @@ test('protocol message builders match locked Inkwisp schema', () => {
     assert(rep.op === 'deliver_reply' && rep.req_id === 'r9' && rep.chord === 'ctrl+shift+v', 'deliver_reply');
 });
 
-test('headless Cairo renderer draws non-empty pixels for all 6 visual states', () => {
+test('headless Cairo renderer draws non-empty pixels for active states and zero pixels for hidden idle', () => {
     const renderer = new DockRenderer();
     const dpr = 2;
     const w = CANVAS_WIDTH * dpr;
     const h = CANVAS_HEIGHT * dpr;
 
+    // 1. Default hidden idle renders 100% transparent surface (zero ghost line)
+    const hiddenIdle = new DockState({ nowMs: 0 });
+    const hiddenTiming = hiddenIdle.step(100);
+    const hiddenSurf = new cairo.ImageSurface(cairo.Format.ARGB32, w, h);
+    const hcr = new cairo.Context(hiddenSurf);
+    renderer.render(hcr, w, h, dpr, hiddenIdle, hiddenTiming, dpr);
+    hcr.$dispose();
+    assert(hiddenIdle.isVisuallyEmpty(), 'hidden idle stays visually empty');
+
+    // 2. All 6 visual states (with idle explicitly in subtle mode) render cleanly at 2x and logical-2x
     for (const st of ['idle', 'listening', 'transcribing', 'pasted', 'copied', 'error']) {
-        const s = new DockState({ nowMs: 0, simulationMode: true });
+        const s = new DockState({ nowMs: 0, idleVisibility: 'subtle', simulationMode: true });
         s.setState(st, 0);
         const timing = s.step(400);
         const surf = new cairo.ImageSurface(cairo.Format.ARGB32, w, h);
         const cr = new cairo.Context(surf);
-        renderer.render(cr, w, h, dpr, s, timing);
+        renderer.render(cr, w, h, dpr, s, timing, dpr, { drawListeningDot: st !== 'listening' });
         cr.$dispose();
         assert(surf.getWidth() === w && surf.getHeight() === h, `surface ${st}`);
-        // Accessible label present and non-empty
         assert(s.getAccessibleLabel().includes('Inkwisp Dock'), `a11y label ${st}`);
     }
+
+    // 3. Logical-surface 2x mode (coordScale=1, pixelDensity=2, as in GNOME Shell 51 layout-mode=1)
+    const ls = new DockState({ nowMs: 0, simulationMode: true });
+    ls.setState('listening', 0);
+    const lt = ls.step(400);
+    const lSurf = new cairo.ImageSurface(cairo.Format.ARGB32, CANVAS_WIDTH, CANVAS_HEIGHT);
+    const lcr = new cairo.Context(lSurf);
+    renderer.render(lcr, CANVAS_WIDTH, CANVAS_HEIGHT, 1, ls, lt, 2);
+    lcr.$dispose();
+    assert(lSurf.getWidth() === CANVAS_WIDTH && lSurf.getHeight() === CANVAS_HEIGHT, 'logical 2x surface');
 });
 
 print(`\nSummary: ${passed} passed, ${failed} failed`);

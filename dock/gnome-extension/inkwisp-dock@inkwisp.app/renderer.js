@@ -2,15 +2,16 @@
  * Pure GJS + Cairo 2D OLED Halftone renderer for Inkwisp Dock.
  *
  * Faithful procedural port of the user's fluid OLED halftone bottom-notch design:
- *   - 480x110 logical canvas anchored flush at bottom center (zero text)
- *   - 1px subtle center-faded bottom horizon hairline
+ *   - Compact 320x76 logical canvas anchored flush at bottom center (zero canvas text)
+ *   - Subtle center-faded bottom horizon hairline (drawn only when curve is visible)
  *   - Continuous organic cubic-Bezier bell/S-curve filled with #030304 OLED black
  *   - 4x4 Bayer ordered-dither halftone dot matrix with 20-bucket batched Cairo paths
  *     and exact Bezier top-Y column pruning for minimal CPU overhead
- *   - Crisp 1.15px gradient top rim highlight following the exact S-curve
- *   - Minimal center micro-glyphs: pulsing red recording dot (listening),
- *     progressive emerald checkmark (pasted), crisp ice-cyan clipboard (copied),
- *     minimal crimson cross (error)
+ *   - Crisp low-key gradient top rim highlight + soft dark-OLED separation aura
+ *   - Proportional center micro-glyphs: surgical red recording dot (listening; can be
+ *     delegated to the passive St.Widget LED in GNOME Shell to guarantee zero duplication),
+ *     sequential ivory micro-dots (transcribing), progressive emerald checkmark (pasted),
+ *     ice-cyan double-sheet clipboard (copied), minimal crimson cross (error)
  *
  * Zero GNOME Shell / GTK imports: works identically inside St.DrawingArea
  * and standalone headless cairo.ImageSurface verification.
@@ -88,11 +89,19 @@ export class DockRenderer {
     }
 
     /**
-     * Draw one frame onto `cr` in device pixels `(widthPx, heightPx)` at scale `dpr`.
-     * Caller should have called `dockState.step(nowMs)` right before (or pass `{tSec, elapsed}`).
+     * Draw one frame onto `cr` in canvas coordinates `(widthPx, heightPx)` at coordinate scale `dpr`.
+     * Optional `pixelDensity` specifies physical backing density (e.g. Clutter `resource_scale = 2`
+     * when `St.DrawingArea` uses logical coordinates `320x76` with Cairo `device_scale = 2`),
+     * ensuring crisp native HiDPI halftone density without ever double-scaling geometry.
+     * Optional `options.drawListeningDot` defaults to `true`; GNOME Shell passes `false` when
+     * the single `#ff3b30` recording dot is hosted by the independent passive St.Widget LED.
      */
-    render(cr, widthPx, heightPx, dpr, dockState, timing) {
+    render(cr, widthPx, heightPx, dpr, dockState, timing, pixelDensity = null, options = null) {
         const scale = dpr > 0 ? dpr : 1;
+        const density = (typeof pixelDensity === 'number' && Number.isFinite(pixelDensity) && pixelDensity > 0)
+            ? Math.max(scale, pixelDensity)
+            : scale;
+        const drawListeningDot = options?.drawListeningDot ?? true;
         const w = widthPx > 0 ? widthPx : Math.round(CANVAS_WIDTH * scale);
         const h = heightPx > 0 ? heightPx : Math.round(CANVAS_HEIGHT * scale);
         const cx = w * 0.5;
@@ -111,73 +120,94 @@ export class DockRenderer {
         cr.restore();
         cr.setOperator(cairo.Operator.OVER);
 
-        if (dockState.isVisuallyEmpty())
+        if (dockState.isVisuallyEmpty() || peakH <= 0.4 || halfW <= 0.4)
             return;
 
         // 1. Fill OLED #030304 fluid S-curve first on the cleared transparent canvas.
-        // Because the filled Bezier curve is the only non-zero alpha on the canvas,
-        // subsequent interior drawing uses Cairo Operator.ATOP for exact subpixel
+        // Subsequent interior drawing uses Cairo Operator.ATOP for exact subpixel
         // anti-aliased clipping without Cairo's slow stroked-path-vs-Bezier-clip pass.
-        if (peakH > 0.4 && halfW > 0.4) {
-            traceFluidCurve(cr, cx, bottomY, halfW, peakH);
-            cr.setSourceRGBA(3 / 255, 3 / 255, 4 / 255, 1.0);
-            cr.fill();
+        traceFluidCurve(cr, cx, bottomY, halfW, peakH);
+        cr.setSourceRGBA(3 / 255, 3 / 255, 4 / 255, 1.0);
+        cr.fill();
 
-            cr.save();
-            cr.setOperator(cairo.Operator.ATOP);
+        cr.save();
+        cr.setOperator(cairo.Operator.ATOP);
 
-            // 2. Batched 4x4 Bayer Ordered Dither + Halftone Dot Matrix
-            this._renderHalftone(cr, w, bottomY, cx, halfW, peakH, scale, dockState, t, elapsed);
+        // 2. Batched 4x4 Bayer Ordered Dither + Halftone Dot Matrix
+        this._renderHalftone(cr, w, bottomY, cx, halfW, peakH, scale, density, dockState, t, elapsed);
 
-            // 3. Minimal center micro-glyphs (strictly zero text)
-            const iconY = bottomY - peakH * 0.46;
-            this._renderMicroGlyph(cr, cx, iconY, scale, dockState, t, elapsed);
+        // 3. Proportional center micro-glyphs (strictly zero canvas text)
+        const iconY = bottomY - peakH * 0.46;
+        this._renderMicroGlyph(cr, cx, iconY, scale, dockState, t, elapsed, drawListeningDot);
 
-            cr.restore();
-        }
+        cr.restore();
 
-        // 4. Subtle 1px bottom horizon hairline composited cleanly behind the OLED curve
-        if (anim.horizonAlpha > 0.004) {
+        // 4. Subtle bottom horizon hairline behind the OLED fill (never drawn when empty/hidden)
+        const isActive = dockState.state !== 'idle';
+        if (anim.horizonAlpha > 0.015) {
             cr.save();
             cr.setOperator(cairo.Operator.DEST_OVER);
-            const edgeGrad = new cairo.LinearGradient(0, bottomY - scale, w, bottomY - scale);
+            const lineH = Math.max(scale, 1.0 * scale);
+            const edgeGrad = new cairo.LinearGradient(0, bottomY - lineH, w, bottomY - lineH);
+            const edgePeak = (isActive ? 0.22 : 0.14) * anim.horizonAlpha;
             edgeGrad.addColorStopRGBA(0, 1, 1, 1, 0);
-            edgeGrad.addColorStopRGBA(0.5, 1, 1, 1, 0.09 * anim.horizonAlpha);
+            edgeGrad.addColorStopRGBA(0.25, 1, 1, 1, edgePeak * 0.45);
+            edgeGrad.addColorStopRGBA(0.5, 1, 1, 1, edgePeak);
+            edgeGrad.addColorStopRGBA(0.75, 1, 1, 1, edgePeak * 0.45);
             edgeGrad.addColorStopRGBA(1, 1, 1, 1, 0);
             cr.setSource(edgeGrad);
-            cr.rectangle(0, bottomY - scale, w, scale);
+            cr.rectangle(0, bottomY - lineH, w, lineH);
             cr.fill();
             cr.restore();
         }
 
-        if (peakH <= 0.4 || halfW <= 0.4)
-            return;
-
-        // 5. Crisp 1.15px top rim highlight tracing the exact fluid S-curve
+        // 5. Low-key outer dark-OLED separation aura + crisp luminous top rim along the exact S-curve
         const rimAlpha = clamp(anim.rimAlpha + anim.hoverBoost, 0, 0.85);
-        if (rimAlpha > 0.003) {
+        if (rimAlpha > 0.005) {
+            const rC = anim.cHi[0] / 255;
+            const gC = anim.cHi[1] / 255;
+            const bC = anim.cHi[2] / 255;
+
+            // Subtle outer halo behind the #030304 curve so dark OLED windows don't swallow the edge
+            cr.save();
+            cr.setOperator(cairo.Operator.DEST_OVER);
+            traceFluidCurve(cr, cx, bottomY, halfW, peakH);
+            const haloGrad = new cairo.LinearGradient(cx - halfW, 0, cx + halfW, 0);
+            const haloAlpha = rimAlpha * (isActive ? 0.20 : 0.14);
+            haloGrad.addColorStopRGBA(0, rC, gC, bC, 0);
+            haloGrad.addColorStopRGBA(0.20, rC, gC, bC, haloAlpha * 0.55);
+            haloGrad.addColorStopRGBA(0.50, rC, gC, bC, haloAlpha);
+            haloGrad.addColorStopRGBA(0.80, rC, gC, bC, haloAlpha * 0.55);
+            haloGrad.addColorStopRGBA(1, rC, gC, bC, 0);
+            cr.setSource(haloGrad);
+            cr.setLineWidth((isActive ? 3.4 : 2.4) * scale);
+            cr.stroke();
+            cr.restore();
+
+            // Crisp luminous top rim tracing the exact S-curve
             cr.save();
             cr.setOperator(cairo.Operator.OVER);
             traceFluidCurve(cr, cx, bottomY, halfW, peakH);
             const rimGrad = new cairo.LinearGradient(cx - halfW, 0, cx + halfW, 0);
-            const rC = anim.cHi[0] / 255;
-            const gC = anim.cHi[1] / 255;
-            const bC = anim.cHi[2] / 255;
             rimGrad.addColorStopRGBA(0, rC, gC, bC, 0);
-            rimGrad.addColorStopRGBA(0.22, rC, gC, bC, rimAlpha * 0.55);
+            rimGrad.addColorStopRGBA(0.18, rC, gC, bC, rimAlpha * 0.58);
             rimGrad.addColorStopRGBA(0.5, rC, gC, bC, rimAlpha);
-            rimGrad.addColorStopRGBA(0.78, rC, gC, bC, rimAlpha * 0.55);
+            rimGrad.addColorStopRGBA(0.82, rC, gC, bC, rimAlpha * 0.58);
             rimGrad.addColorStopRGBA(1, rC, gC, bC, 0);
 
             cr.setSource(rimGrad);
-            cr.setLineWidth(1.15 * scale);
+            cr.setLineWidth((isActive ? 1.2 : 1.0) * scale);
             cr.stroke();
             cr.restore();
         }
     }
 
-    _renderHalftone(cr, w, bottomY, cx, halfW, peakH, dpr, dockState, t, elapsed) {
-        const step = Math.max(4, Math.round(dpr * 3.4));
+    _renderHalftone(cr, w, bottomY, cx, halfW, peakH, coordScale, density, dockState, t, elapsed) {
+        // Fine-grain compact halftone pitch matched proportionally to the 320x76 OLED silhouette.
+        // At GNOME 51 2.0x logical mode (coordScale=1, density=2): physStep=5 -> step=2.5 logical px.
+        // At standalone 640x152 2x (coordScale=2, density=2): physStep=5 -> step=5 device px.
+        const physStep = Math.max(3, Math.round(density * 2.6));
+        const step = (physStep / density) * coordScale;
         const minX = Math.max(0, Math.floor((cx - halfW) / step) * step);
         const maxX = Math.min(w, Math.ceil((cx + halfW) / step) * step);
         const minY = Math.max(0, Math.floor((bottomY - peakH - step) / step) * step);
@@ -210,7 +240,7 @@ export class DockRenderer {
 
         // Precompute state-level constants outside inner loops
         const sweep = (state === 'transcribing')
-            ? (reduced ? 0.5 : Math.sin(t * 2.7) * 0.5 + 0.5)
+            ? (reduced ? 0.5 : 0.5 + 0.32 * Math.sin(t * 2.9))
             : 0;
         const ringPos = (state === 'pasted' || state === 'copied')
             ? Math.min(2.2, elapsed * 2.3)
@@ -219,7 +249,7 @@ export class DockRenderer {
             ? Math.exp(-elapsed * 0.8)
             : 0;
         const errPulse = (state === 'error')
-            ? (reduced ? 0.42 : 0.55 + 0.25 * Math.sin(elapsed * 10.0) * Math.exp(-elapsed * 1.4))
+            ? (reduced ? 0.52 : 0.65 + 0.25 * Math.sin(elapsed * 10.0) * Math.exp(-elapsed * 1.4))
             : 0;
 
         this._bLen.fill(0);
@@ -239,40 +269,46 @@ export class DockRenderer {
 
                 if (state === 'idle') {
                     const breathe = reduced
-                        ? 0.29
-                        : (0.22 + 0.14 * Math.sin(t * 1.8 - nx * 4.5));
-                    val = breathe * sinNxPi[gx] * (0.3 + 0.7 * (1 - fromBottom));
+                        ? 0.34
+                        : (0.28 + 0.14 * Math.sin(t * 1.8 - nx * 4.5));
+                    val = breathe * sinNxPi[gx] * (0.35 + 0.65 * (1 - fromBottom));
                 } else if (state === 'listening') {
                     const amp = ampArr[gx];
-                    const ridge = Math.max(0, 1 - Math.abs(fromBottom - amp * 0.88) * 3.0);
+                    const ridge = Math.max(0, 1 - Math.abs(fromBottom - amp * 0.88) * 2.9);
                     const fill = fromBottom < amp * 0.88
-                        ? 0.52 * (fromBottom / Math.max(0.06, amp))
+                        ? 0.58 * (fromBottom / Math.max(0.06, amp))
                         : 0;
-                    val = Math.min(1, ridge > fill ? ridge : fill);
+                    // Subtle live-ready presence wave so holding the hotkey gives immediate unmistakable
+                    // halftone feedback even during pre-speech silence, without obscuring real mic audio.
+                    const readyFloor = (reduced
+                        ? 0.20
+                        : (0.18 + 0.08 * Math.sin(t * 4.2 - nx * 7.0))) *
+                        sinNxPi[gx] * (1 - fromBottom * 0.72);
+                    val = Math.min(1, Math.max(ridge, fill, readyFloor));
                 } else if (state === 'transcribing') {
                     if (reduced) {
-                        const beam = Math.exp(-Math.pow((nx - 0.5) * 3.2, 2));
-                        val = Math.min(1, (beam * 0.65 + 0.18) * sinNxPi[gx]);
+                        const beam = Math.exp(-Math.pow((nx - 0.5) * 3.0, 2));
+                        val = Math.min(1, (beam * 0.78 + 0.24) * sinNxPi[gx]);
                     } else {
-                        const beam = Math.exp(-Math.pow((nx - sweep) * 4.8, 2));
-                        const shimmer = 0.2 + 0.2 * Math.sin(nx * 22 - t * 5.2 + ny * 6);
-                        val = Math.min(1, (beam * 0.85 + shimmer * 0.35) * sinNxPi[gx]);
+                        const beam = Math.exp(-Math.pow((nx - sweep) * 4.2, 2));
+                        const shimmer = 0.26 + 0.22 * Math.sin(nx * 22 - t * 5.2 + ny * 6);
+                        val = Math.min(1, (beam * 0.92 + shimmer * 0.42 + 0.12) * sinNxPi[gx]);
                     }
                 } else if (state === 'pasted' || state === 'copied') {
                     const dx = (nx - 0.5) * 2.3;
                     const dist = Math.hypot(dx, fromBottom);
                     if (reduced) {
-                        const halo = Math.max(0, 0.40 * (1 - dist * 0.65));
-                        val = Math.min(1, halo + 0.12 * (1 - fromBottom));
+                        const halo = Math.max(0, 0.46 * (1 - dist * 0.65));
+                        val = Math.min(1, halo + 0.14 * (1 - fromBottom));
                     } else {
                         const ring = Math.exp(-Math.pow((dist - ringPos) * 7.2, 2));
-                        const settle = Math.max(0, 0.42 * (1 - dist * 0.65) * settleDecay);
-                        val = Math.min(1, ring * 0.92 + settle + 0.08 * (1 - fromBottom));
+                        const settle = Math.max(0, 0.48 * (1 - dist * 0.65) * settleDecay);
+                        val = Math.min(1, ring * 0.94 + settle + 0.10 * (1 - fromBottom));
                     }
                 } else if (state === 'error') {
                     const dx = (nx - 0.5) * 2.4;
                     const dist = Math.hypot(dx, fromBottom);
-                    val = Math.min(1, Math.max(0, (1 - dist * 0.8) * errPulse) + 0.08 * (1 - fromBottom));
+                    val = Math.min(1, Math.max(0, (1 - dist * 0.8) * errPulse) + 0.12 * (1 - fromBottom));
                 }
 
                 const threshold = bayerRow[gx & 3];
@@ -324,40 +360,77 @@ export class DockRenderer {
         cr.restore();
     }
 
-    _renderMicroGlyph(cr, cx, iconY, dpr, dockState, t, elapsed) {
+    _renderMicroGlyph(cr, cx, iconY, dpr, dockState, t, elapsed, drawListeningDot = true) {
         const state = dockState.state;
         const reduced = dockState.reducedMotion;
 
         if (state === 'listening') {
-            // Surgical recording dot (#ff3b30) with soft OLED radial glow
-            const pulse = reduced ? 0.92 : (0.78 + 0.22 * Math.sin(t * 5.2));
-            const glowR = 11.5 * dpr;
-            const glow = new cairo.RadialGradient(cx, iconY, 1.0 * dpr, cx, iconY, glowR);
-            glow.addColorStopRGBA(0, 1.0, 59 / 255, 48 / 255, 0.55 * pulse);
-            glow.addColorStopRGBA(0.45, 1.0, 59 / 255, 48 / 255, 0.22 * pulse);
-            glow.addColorStopRGBA(1, 1.0, 59 / 255, 48 / 255, 0);
-            cr.setSource(glow);
-            cr.newPath();
-            cr.arc(cx, iconY, glowR, 0, TWO_PI);
-            cr.fill();
+            if (drawListeningDot) {
+                // Surgical recording beacon (#ff3b30) with soft compact OLED radial glow
+                const pulse = reduced ? 0.94 : (0.82 + 0.18 * Math.sin(t * 5.0));
+                const glowR = 9.5 * dpr;
+                const glow = new cairo.RadialGradient(cx, iconY, 0.9 * dpr, cx, iconY, glowR);
+                glow.addColorStopRGBA(0, 1.0, 59 / 255, 48 / 255, 0.62 * pulse);
+                glow.addColorStopRGBA(0.45, 1.0, 59 / 255, 48 / 255, 0.24 * pulse);
+                glow.addColorStopRGBA(1, 1.0, 59 / 255, 48 / 255, 0);
+                cr.setSource(glow);
+                cr.newPath();
+                cr.arc(cx, iconY, glowR, 0, TWO_PI);
+                cr.fill();
 
-            cr.setSourceRGBA(1.0, 59 / 255, 48 / 255, pulse);
-            cr.newPath();
-            cr.arc(cx, iconY, 3.2 * dpr, 0, TWO_PI);
-            cr.fill();
+                // Low-key breathing outer beacon ring for instant hold visibility
+                if (!reduced) {
+                    const ringPhase = (elapsed * 1.1) % 1.0;
+                    const ringR = (3.8 + ringPhase * 3.8) * dpr;
+                    const ringA = (1 - ringPhase) * 0.34;
+                    cr.setSourceRGBA(1.0, 69 / 255, 58 / 255, ringA);
+                    cr.setLineWidth(1.0 * dpr);
+                    cr.newPath();
+                    cr.arc(cx, iconY, ringR, 0, TWO_PI);
+                    cr.stroke();
+                }
+
+                cr.setSourceRGBA(1.0, 59 / 255, 48 / 255, pulse);
+                cr.newPath();
+                cr.arc(cx, iconY, 2.7 * dpr, 0, TWO_PI);
+                cr.fill();
+            } else if (!reduced) {
+                // When the passive St.Widget LED renders the single #ff3b30 dot, only draw the subtle
+                // ambient pulse ring inside the OLED halftone curve (zero duplicate red dot).
+                const ringPhase = (elapsed * 1.1) % 1.0;
+                const ringR = (3.8 + ringPhase * 3.8) * dpr;
+                const ringA = (1 - ringPhase) * 0.34;
+                cr.setSourceRGBA(1.0, 69 / 255, 58 / 255, ringA);
+                cr.setLineWidth(1.0 * dpr);
+                cr.newPath();
+                cr.arc(cx, iconY, ringR, 0, TWO_PI);
+                cr.stroke();
+            }
 
             // Subtle hands-free outer ring when double-tap continuous mode is active
             if (dockState.handsFree) {
-                cr.setSourceRGBA(1.0, 1.0, 1.0, 0.42);
-                cr.setLineWidth(1.1 * dpr);
+                cr.setSourceRGBA(1.0, 1.0, 1.0, 0.48);
+                cr.setLineWidth(1.0 * dpr);
                 cr.newPath();
-                cr.arc(cx, iconY, 6.2 * dpr, 0, TWO_PI);
+                cr.arc(cx, iconY, 5.0 * dpr, 0, TWO_PI);
                 cr.stroke();
             }
+        } else if (state === 'transcribing') {
+            // Three compact warm-ivory micro-dots pulsing sequentially at crown center
+            const spacing = 4.8 * dpr;
+            for (let i = -1; i <= 1; i++) {
+                const phase = reduced ? 0.78 : (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 5.0 - (i + 1) * 0.95)));
+                const dx = cx + i * spacing;
+                const rad = (1.15 + 0.30 * phase) * dpr;
+                cr.setSourceRGBA(1.0, 244 / 255, 228 / 255, 0.34 + 0.58 * phase);
+                cr.newPath();
+                cr.arc(dx, iconY, rad, 0, TWO_PI);
+                cr.fill();
+            }
         } else if (state === 'pasted') {
-            // Crisp progressive animated minimal emerald checkmark (#30d158)
+            // Crisp progressive animated compact emerald checkmark (#30d158)
             const p = reduced ? 1 : Math.min(1, elapsed / 0.28);
-            const s = 5.5 * dpr;
+            const s = 3.9 * dpr;
             const x1 = cx - s;
             const y1 = iconY + 0.2 * s;
             const x2 = cx - 0.22 * s;
@@ -382,42 +455,38 @@ export class DockRenderer {
             cr.setLineCap(cairo.LineCap.ROUND);
             cr.setLineJoin(cairo.LineJoin.ROUND);
 
-            // Soft layered emerald glow (approximates shadowBlur 10*dpr cleanly in Cairo)
             traceCheck();
             cr.setSourceRGBA(48 / 255, 209 / 255, 88 / 255, 0.16);
-            cr.setLineWidth(8.5 * dpr);
+            cr.setLineWidth(6.0 * dpr);
             cr.stroke();
 
             traceCheck();
             cr.setSourceRGBA(48 / 255, 209 / 255, 88 / 255, 0.30);
-            cr.setLineWidth(4.8 * dpr);
+            cr.setLineWidth(3.5 * dpr);
             cr.stroke();
 
             traceCheck();
             cr.setSourceRGBA(48 / 255, 209 / 255, 88 / 255, 1.0);
-            cr.setLineWidth(2.1 * dpr);
+            cr.setLineWidth(1.65 * dpr);
             cr.stroke();
             cr.restore();
         } else if (state === 'copied') {
-            // Crisp minimal double-sheet clipboard micro-glyph in OLED ice-cyan (#5ac8fa)
-            // Zero text; clearly distinct from emerald checkmark for pasted+copied.
+            // Crisp compact double-sheet clipboard micro-glyph in OLED ice-cyan (#5ac8fa)
             const p = reduced ? 1 : Math.min(1, elapsed / 0.22);
             const alpha = clamp(p, 0.15, 1.0);
-            const s = 4.8 * dpr;
+            const s = 3.4 * dpr;
 
-            // Front rounded sheet centered slightly down-left, back sheet peek top-right
             const fx = cx - s * 0.85;
             const fy = iconY - s * 0.45;
             const fw = s * 1.32;
             const fh = s * 1.52;
-            const r = 1.6 * dpr;
+            const r = 1.15 * dpr;
 
             const ox = s * 0.46;
             const oy = -s * 0.46;
 
             const traceClipboard = () => {
                 cr.newPath();
-                // Front rounded rectangle
                 cr.moveTo(fx + r, fy);
                 cr.lineTo(fx + fw - r, fy);
                 cr.arc(fx + fw - r, fy + r, r, -Math.PI / 2, 0);
@@ -429,17 +498,16 @@ export class DockRenderer {
                 cr.arc(fx + r, fy + r, r, Math.PI, Math.PI * 1.5);
                 cr.closePath();
 
-                // Back offset sheet L-contour (top & right edges peeking behind)
                 const bx = fx + ox;
                 const by = fy + oy;
-                cr.moveTo(bx, fy - 0.15 * dpr);
+                cr.moveTo(bx, fy - 0.12 * dpr);
                 cr.lineTo(bx, by + r);
                 cr.arc(bx + r, by + r, r, Math.PI, Math.PI * 1.5);
                 cr.lineTo(bx + fw - r, by);
                 cr.arc(bx + fw - r, by + r, r, -Math.PI / 2, 0);
                 cr.lineTo(bx + fw, by + fh - r);
                 cr.arc(bx + fw - r, by + fh - r, r, 0, Math.PI / 2);
-                cr.lineTo(fx + fw + 0.15 * dpr, by + fh);
+                cr.lineTo(fx + fw + 0.12 * dpr, by + fh);
             };
 
             cr.save();
@@ -448,22 +516,22 @@ export class DockRenderer {
 
             traceClipboard();
             cr.setSourceRGBA(90 / 255, 200 / 255, 250 / 255, 0.16 * alpha);
-            cr.setLineWidth(7.2 * dpr);
+            cr.setLineWidth(5.2 * dpr);
             cr.stroke();
 
             traceClipboard();
             cr.setSourceRGBA(90 / 255, 200 / 255, 250 / 255, 0.28 * alpha);
-            cr.setLineWidth(4.0 * dpr);
+            cr.setLineWidth(3.0 * dpr);
             cr.stroke();
 
             traceClipboard();
             cr.setSourceRGBA(90 / 255, 200 / 255, 250 / 255, alpha);
-            cr.setLineWidth(1.85 * dpr);
+            cr.setLineWidth(1.45 * dpr);
             cr.stroke();
             cr.restore();
         } else if (state === 'error') {
-            // Minimal surgical crimson cross (#ff453a)
-            const s = 4.2 * dpr;
+            // Minimal compact surgical crimson cross (#ff453a)
+            const s = 3.0 * dpr;
             const traceCross = () => {
                 cr.newPath();
                 cr.moveTo(cx - s, iconY - s);
@@ -477,12 +545,12 @@ export class DockRenderer {
 
             traceCross();
             cr.setSourceRGBA(1.0, 69 / 255, 58 / 255, 0.18);
-            cr.setLineWidth(7.5 * dpr);
+            cr.setLineWidth(5.4 * dpr);
             cr.stroke();
 
             traceCross();
             cr.setSourceRGBA(1.0, 69 / 255, 58 / 255, 0.95);
-            cr.setLineWidth(2.0 * dpr);
+            cr.setLineWidth(1.55 * dpr);
             cr.stroke();
             cr.restore();
         }
