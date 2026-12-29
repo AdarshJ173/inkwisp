@@ -107,6 +107,28 @@ class TestBenchmarkHarness(unittest.TestCase):
             self.assertIn("`mock_test`", md_proc.stdout)
             self.assertIn("0.0%", md_proc.stdout)
 
+            # Verify sanitized exporter (JSON + CSV + summary)
+            export_dir = root / "exported"
+            exp_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(BENCH_DIR / "export_results.py"),
+                    str(out_json),
+                    "--out-dir",
+                    str(export_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Exported 1 sanitized run(s)", exp_proc.stdout)
+            self.assertTrue((export_dir / "mock_test.json").exists())
+            self.assertTrue((export_dir / "mock_test.csv").exists())
+            self.assertTrue((export_dir / "summary.csv").exists())
+            exported_text = (export_dir / "mock_test.csv").read_text(encoding="utf-8")
+            self.assertIn("speech_1", exported_text)
+            self.assertNotIn("/home/", exported_text)
+
 
 if __name__ == "__main__":
     unittest.main()
