@@ -47,12 +47,17 @@ pass "GSettings enabled-extensions array helper preserves sibling entries"
 # 2. Prepare test repo (real repo if all components exist and mode != fixture,
 #    otherwise an isolated temp copy with minimal realistic stubs).
 TEST_REPO=""
+IS_REAL=0
 if [[ "$MODE" != "fixture" \
       && -f "${REPO_ROOT}/Cargo.toml" \
-      && ( -f "${REPO_ROOT}/engine/pyproject.toml" || -x "${REPO_ROOT}/engine/scripts/install_env.sh" ) \
+      && ( -f "${REPO_ROOT}/engine/pyproject.toml" || -f "${REPO_ROOT}/engine/scripts/install_env.sh" ) \
       && -f "${REPO_ROOT}/dock/gnome-extension/${INKWISP_EXT_UUID}/metadata.json" \
       && -f "${REPO_ROOT}/dock/gnome-extension/${INKWISP_EXT_UUID}/extension.js" ]]; then
   TEST_REPO="$REPO_ROOT"
+  IS_REAL=1
+  if [[ -z "${INKWISP_BINARY:-}" && -x "${REPO_ROOT}/target/release/inkwisp" ]]; then
+    export INKWISP_BINARY="${REPO_ROOT}/target/release/inkwisp"
+  fi
   pass "Running isolated packaging test against real repo components"
 else
   [[ "$MODE" != "real" ]] || fail "--real requested, but Cargo.toml / engine/ / dock/ are not all present yet."
@@ -91,11 +96,13 @@ cat >"${INKWISP_ENGINE_VENV}/bin/inkwisp-engine" <<'EOW'
 set -euo pipefail
 case "${1:-}" in
   download)
+    [[ "${2:-}" == "--quantization" && -n "${3:-}" ]]
     mkdir -p "${INKWISP_MODELS_DIR}/stub-model"
-    printf 'stub-model-data\n' >"${INKWISP_MODELS_DIR}/stub-model/model.int8.onnx"
+    printf 'stub-model-data\n' >"${INKWISP_MODELS_DIR}/stub-model/model.${3}.onnx"
     ;;
   verify)
-    [[ -f "${INKWISP_MODELS_DIR}/stub-model/model.int8.onnx" ]]
+    [[ "${2:-}" == "--quantization" && -n "${3:-}" ]]
+    [[ -f "${INKWISP_MODELS_DIR}/stub-model/model.${3}.onnx" ]]
     ;;
   *)
     echo "inkwisp-engine-stub ok"
@@ -168,7 +175,12 @@ assert_absent "${PREFIX}/bin/inkwisp"
 pass "install.sh --dry-run performs zero filesystem writes"
 
 # Test fresh install (with systemd unit verification).
-INKWISP_INIT_SYSTEM=systemd "${TEST_REPO}/install.sh" --prefix "$PREFIX" --no-enable
+# In --real mode skip remote model download so validation stays fast and offline.
+FRESH_FLAGS=(--prefix "$PREFIX" --no-enable)
+if [[ "$IS_REAL" == "1" ]]; then
+  FRESH_FLAGS+=(--skip-model-download)
+fi
+INKWISP_INIT_SYSTEM=systemd "${TEST_REPO}/install.sh" "${FRESH_FLAGS[@]}"
 assert_exec "${PREFIX}/bin/inkwisp"
 assert_exec "${PREFIX}/bin/inkwisp-engine"
 assert_file "${XDG_DATA_HOME}/inkwisp/install-manifest.env"
@@ -191,13 +203,61 @@ assert_file "${EXT_DEST}/metadata.json"
 assert_file "${EXT_DEST}/extension.js"
 assert_file "${EXT_DEST}/prefs.js"
 assert_file "${EXT_DEST}/schemas/gschemas.compiled"
-if [[ -f "${TEST_REPO}/dock/gnome-extension/${INKWISP_EXT_UUID}/copilot.js" ]]; then
-  assert_file "${EXT_DEST}/copilot.js"
-  assert_file "${EXT_DEST}/focus.js"
-fi
+for js_src in "${TEST_REPO}/dock/gnome-extension/${INKWISP_EXT_UUID}"/*.js; do
+  [[ -f "$js_src" ]] || continue
+  assert_file "${EXT_DEST}/$(basename "$js_src")"
+done
 shortcut="$(gsettings --schemadir "${EXT_DEST}/schemas" get "$INKWISP_EXT_SCHEMA_ID" toggle-shortcut)"
 [[ "$shortcut" == "['<Super><Alt>v']" ]] || fail "Unexpected compiled schema shortcut: $shortcut"
 pass "Fresh isolated install verified (binary, venv, systemd unit, desktop/icons, GNOME extension + schema, completions)"
+
+# In --real mode validate installed worker CLI info matches manifest & XDG paths,
+# and verify read-only `inkwisp doctor --json` resolves the isolated install cleanly.
+if [[ "$IS_REAL" == "1" ]]; then
+  engine_info="$("${PREFIX}/bin/inkwisp-engine" info --json)"
+  python3 - "$engine_info" "${REPO_ROOT}/engine/models/manifest.json" "${XDG_CACHE_HOME}/inkwisp/models" <<'PY'
+import json
+import sys
+
+info = json.loads(sys.argv[1])
+manifest = json.loads(open(sys.argv[2], "r", encoding="utf-8").read())
+expected_models_dir = sys.argv[3]
+
+if info.get("models_dir") != expected_models_dir:
+    raise SystemExit(f"models_dir mismatch: {info.get('models_dir')} != {expected_models_dir}")
+model_key = info.get("model_key")
+if model_key not in manifest.get("models", {}):
+    raise SystemExit(f"model_key {model_key!r} missing from manifest.json")
+expected_rev = manifest["models"][model_key]["revision"]
+if info.get("revision") != expected_rev:
+    raise SystemExit(f"revision mismatch: {info.get('revision')} != {expected_rev}")
+if not info.get("available_providers"):
+    raise SystemExit("available_providers is empty")
+if not info.get("onnxruntime_version"):
+    raise SystemExit("onnxruntime_version is empty")
+PY
+  pass "Installed inkwisp-engine info --json matches manifest.json and isolated XDG_CACHE_HOME"
+
+  doctor_json="$("${PREFIX}/bin/inkwisp" doctor --json || true)"
+  python3 - "$doctor_json" "${XDG_DATA_HOME}/inkwisp/venv/bin/inkwisp-engine" "${PREFIX}/bin/inkwisp-engine" <<'PY'
+import json
+import sys
+
+doc = json.loads(sys.argv[1])
+expected_bins = {sys.argv[2], sys.argv[3]}
+raw = json.dumps(doc)
+if not any(b in raw for b in expected_bins):
+    raise SystemExit(f"inkwisp doctor did not resolve isolated engine binary ({expected_bins}): {raw}")
+PY
+  pass "Installed inkwisp doctor --json resolves isolated engine binary (read-only)"
+
+  # Verify all declared schema keys are readable from compiled schema.
+  for key in copilot-key-enabled toggle-shortcut idle-visibility motion-mode monitor-mode delivery-mode socket-path; do
+    gsettings --schemadir "${EXT_DEST}/schemas" get "$INKWISP_EXT_SCHEMA_ID" "$key" >/dev/null \
+      || fail "Compiled schema missing key: $key"
+  done
+  pass "All 7 GNOME extension GSettings schema keys validated via gsettings --schemadir"
+fi
 
 # Test non-clobbering update (user config.toml & cached models survive reinstall).
 mkdir -p "${XDG_CONFIG_HOME}/inkwisp" "${XDG_CACHE_HOME}/inkwisp/models/sentinel"
