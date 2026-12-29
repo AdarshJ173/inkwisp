@@ -34,8 +34,15 @@ export const CLUTTER_PURPOSE = Object.freeze({
 
 export const CLUTTER_HINT = Object.freeze({
     NONE: 0,
+    COMPLETION: 1,
+    SPELLCHECK: 2,
+    AUTO_CAPITALIZATION: 4,
+    LOWERCASE: 8,
+    UPPERCASE: 16,
+    TITLECASE: 32,
     HIDDEN_TEXT: 64,
     SENSITIVE_DATA: 128,
+    LATIN: 256,
 });
 
 export const IBUS_PURPOSE = Object.freeze({
@@ -57,9 +64,59 @@ export const IBUS_PURPOSE = Object.freeze({
 
 export const IBUS_HINT = Object.freeze({
     NONE: 0,
+    SPELLCHECK: 1,
+    NO_SPELLCHECK: 2,
+    WORD_COMPLETION: 4,
+    LOWERCASE: 8,
+    UPPERCASE_CHARS: 16,
+    UPPERCASE_WORDS: 32,
+    UPPERCASE_SENTENCES: 64,
+    INHIBIT_OSK: 128,
+    VERTICAL_WRITING: 256,
+    EMOJI: 512,
+    NO_EMOJI: 1024,
     PRIVATE: 2048,
     HIDDEN_TEXT: 4096,
 });
+
+// Explicit non-terminal GUI input purposes/hints that distinguish GUI child controls
+// (e.g. URL/numeric/dialog/spellchecked search entries) inside a terminal window from
+// the terminal viewport itself without AT-SPI or content inspection.
+const EXPLICIT_GUI_CLUTTER_PURPOSES = new Set([
+    CLUTTER_PURPOSE.ALPHA,
+    CLUTTER_PURPOSE.DIGITS,
+    CLUTTER_PURPOSE.NUMBER,
+    CLUTTER_PURPOSE.PHONE,
+    CLUTTER_PURPOSE.URL,
+    CLUTTER_PURPOSE.EMAIL,
+    CLUTTER_PURPOSE.NAME,
+    CLUTTER_PURPOSE.DATE,
+    CLUTTER_PURPOSE.TIME,
+    CLUTTER_PURPOSE.DATETIME,
+]);
+
+const EXPLICIT_GUI_CLUTTER_HINTS =
+    CLUTTER_HINT.COMPLETION |
+    CLUTTER_HINT.SPELLCHECK |
+    CLUTTER_HINT.AUTO_CAPITALIZATION;
+
+const EXPLICIT_GUI_IBUS_PURPOSES = new Set([
+    IBUS_PURPOSE.ALPHA,
+    IBUS_PURPOSE.DIGITS,
+    IBUS_PURPOSE.NUMBER,
+    IBUS_PURPOSE.PHONE,
+    IBUS_PURPOSE.URL,
+    IBUS_PURPOSE.EMAIL,
+    IBUS_PURPOSE.NAME,
+    IBUS_PURPOSE.DATE,
+    IBUS_PURPOSE.TIME,
+    IBUS_PURPOSE.DATETIME,
+]);
+
+const EXPLICIT_GUI_IBUS_HINTS =
+    IBUS_HINT.SPELLCHECK |
+    IBUS_HINT.WORD_COMPLETION |
+    IBUS_HINT.UPPERCASE_SENTENCES;
 
 const TERMINAL_APP_IDS = new Set([
     'org.gnome.ptyxis',
@@ -150,6 +207,7 @@ const SENSITIVE_ACTOR_HINTS = [
 ];
 
 const CURSOR_MOVE_FALLBACK_THRESHOLD_PX = 16;
+const TRANSIENT_SENSITIVE_REFOCUS_GRACE_MS = 250;
 
 function normalizeAppToken(value) {
     if (typeof value !== 'string')
@@ -211,6 +269,26 @@ export function isSensitiveIBusInput(purpose, hints) {
     if ((h & IBUS_HINT.HIDDEN_TEXT) !== 0)
         return true;
     return false;
+}
+
+export function isExplicitGuiClutterInput(purpose, hints) {
+    const p = Number.isInteger(purpose) ? purpose : -1;
+    const h = Number.isInteger(hints) ? hints : 0;
+    if (p === CLUTTER_PURPOSE.TERMINAL)
+        return false;
+    if (EXPLICIT_GUI_CLUTTER_PURPOSES.has(p))
+        return true;
+    return (h & EXPLICIT_GUI_CLUTTER_HINTS) !== 0;
+}
+
+export function isExplicitGuiIBusInput(purpose, hints) {
+    const p = Number.isInteger(purpose) ? purpose : -1;
+    const h = Number.isInteger(hints) ? hints : 0;
+    if (p === IBUS_PURPOSE.TERMINAL)
+        return false;
+    if (EXPLICIT_GUI_IBUS_PURPOSES.has(p))
+        return true;
+    return (h & EXPLICIT_GUI_IBUS_HINTS) !== 0;
 }
 
 function isSensitiveShellActor(actor) {
@@ -333,8 +411,12 @@ export function classifyFocusSignals(signals = {}) {
     const terminalByPurpose =
         (hasWaylandImFocus && clutterPurpose === CLUTTER_PURPOSE.TERMINAL) ||
         (hasIBusFocus && ibusPurpose === IBUS_PURPOSE.TERMINAL);
+    const guiChildControlOverride = !terminalByPurpose && (
+        (hasWaylandImFocus && isExplicitGuiClutterInput(clutterPurpose, clutterHints)) ||
+        (hasIBusFocus && isExplicitGuiIBusInput(ibusPurpose, ibusHints))
+    );
     const terminalByApp = isKnownTerminalApp(rawWmClass, rawAppId);
-    const isTerminal = terminalByPurpose || terminalByApp;
+    const isTerminal = terminalByPurpose || (terminalByApp && !guiChildControlOverride);
 
     let signalSource = 'none';
     if (hasWaylandImFocus)
@@ -514,6 +596,8 @@ export function createFocusTracker(env) {
     let lastPanelState = null;
     let lastCursorRect = null;
     let lastObservedFocusObj = null;
+    let lastSensitiveWindowId = 0;
+    let lastSensitiveWindowMs = 0;
 
     const nowMs = () => (typeof env?.nowMs === 'function' ? env.nowMs() : Date.now());
 
@@ -613,10 +697,33 @@ export function createFocusTracker(env) {
         // Guard: IBus focus only applies to the same window it was reported on.
         const validIBusFocus = ibusFocused && winInfo.windowId > 0 && ibusFocusWindowId === winInfo.windowId;
 
+        const now = nowMs();
+        const directInputSensitive =
+            (hasWaylandImFocus && isSensitiveClutterInput(clutterPurpose, clutterHints)) ||
+            (validIBusFocus && isSensitiveIBusInput(ibusPurpose, ibusHints));
+        if (directInputSensitive && winInfo.windowId > 0) {
+            lastSensitiveWindowId = winInfo.windowId;
+            lastSensitiveWindowMs = now;
+        } else if ((hasWaylandImFocus || validIBusFocus) && winInfo.windowId === lastSensitiveWindowId) {
+            // Same window now confirmed focused on a non-sensitive editable control.
+            lastSensitiveWindowId = 0;
+            lastSensitiveWindowMs = 0;
+        }
+
+        // Fail-safe: if a transient popup (e.g. wl-paste or popover) briefly stole
+        // focus from a password field and returned to the same window_id before the
+        // client's async zwp_text_input_v3 re-enable commit arrives, stay sensitive.
+        const transientSensitiveRefocus =
+            !hasWaylandImFocus &&
+            !validIBusFocus &&
+            winInfo.windowId > 0 &&
+            winInfo.windowId === lastSensitiveWindowId &&
+            (now - lastSensitiveWindowMs) <= TRANSIENT_SENSITIVE_REFOCUS_GRACE_MS;
+
         return classifyFocusSignals({
             screenLocked: isLockedNow(),
             modalActive: isModalActiveNow(),
-            shellActorSensitive: isSensitiveShellActor(keyFocus),
+            shellActorSensitive: isSensitiveShellActor(keyFocus) || transientSensitiveRefocus,
             windowId: winInfo.windowId,
             pid: winInfo.pid,
             wmClass: winInfo.wmClass,
@@ -831,6 +938,8 @@ export function createFocusTracker(env) {
         lastClutterHints = null;
         lastPanelState = null;
         lastCursorRect = null;
+        lastSensitiveWindowId = 0;
+        lastSensitiveWindowMs = 0;
     }
 
     function watch(callback) {

@@ -630,6 +630,143 @@ test('async IBus catch-up and no-op set-content-type do not spuriously invalidat
     unsub();
 });
 
+test('terminal app GUI child controls with explicit non-terminal purpose or hints select Ctrl+V while preserving normal terminal Ctrl+Shift+V', () => {
+    // Normal Vte.Terminal pane inside Ptyxis -> Ctrl+Shift+V
+    const vtePane = classifyFocusSignals({
+        windowId: 1201,
+        wmClass: 'Ptyxis',
+        appId: 'org.gnome.Ptyxis',
+        hasWaylandImFocus: true,
+        clutterPurpose: CLUTTER_PURPOSE.TERMINAL,
+        clutterHints: CLUTTER_HINT.NONE,
+        focusInstanceId: 1,
+        focusGeneration: 1,
+    });
+    assertEq(vtePane.is_terminal, true, 'Vte.Terminal pane stays terminal');
+    assertEq(vtePane.paste_chord, 'ctrl_shift_v', 'Vte.Terminal pane uses ctrl_shift_v');
+
+    // Non-VTE terminal reporting NORMAL/NONE inside known terminal app -> preserved Ctrl+Shift+V
+    const plainTerm = classifyFocusSignals({
+        windowId: 1202,
+        wmClass: 'Alacritty',
+        appId: 'Alacritty',
+        hasWaylandImFocus: true,
+        clutterPurpose: CLUTTER_PURPOSE.NORMAL,
+        clutterHints: CLUTTER_HINT.NONE,
+        focusInstanceId: 1,
+        focusGeneration: 1,
+    });
+    assertEq(plainTerm.is_terminal, true, 'plain terminal stays terminal');
+    assertEq(plainTerm.paste_chord, 'ctrl_shift_v', 'plain terminal preserves ctrl_shift_v');
+
+    // GUI child control inside Ptyxis with explicit non-terminal purpose (e.g. URL/NUMBER/DIGITS) -> Ctrl+V
+    const urlChild = classifyFocusSignals({
+        windowId: 1201,
+        wmClass: 'Ptyxis',
+        appId: 'org.gnome.Ptyxis',
+        hasWaylandImFocus: true,
+        clutterPurpose: CLUTTER_PURPOSE.URL,
+        clutterHints: CLUTTER_HINT.NONE,
+        focusInstanceId: 1,
+        focusGeneration: 2,
+    });
+    assertEq(urlChild.is_editable, true, 'URL child editable');
+    assertEq(urlChild.is_terminal, false, 'URL child overrides terminal flag');
+    assertEq(urlChild.paste_chord, 'ctrl_v', 'URL child selects ctrl_v');
+    const decUrl = verifyDeliveryTarget(urlChild, urlChild);
+    assertEq(decUrl.allowPaste, true, 'URL child allows paste');
+    assertEq(decUrl.pasteChord, 'ctrl_v', 'URL child decision ctrl_v');
+
+    // GUI child control inside Ptyxis with SPELLCHECK/COMPLETION hint (e.g. search/filter input) -> Ctrl+V
+    const searchHintChild = classifyFocusSignals({
+        windowId: 1201,
+        wmClass: 'Ptyxis',
+        appId: 'org.gnome.Ptyxis',
+        hasWaylandImFocus: true,
+        clutterPurpose: CLUTTER_PURPOSE.NORMAL,
+        clutterHints: CLUTTER_HINT.SPELLCHECK,
+        focusInstanceId: 1,
+        focusGeneration: 3,
+    });
+    assertEq(searchHintChild.is_editable, true, 'spellcheck child editable');
+    assertEq(searchHintChild.is_terminal, false, 'spellcheck child overrides terminal flag');
+    assertEq(searchHintChild.paste_chord, 'ctrl_v', 'spellcheck child selects ctrl_v');
+
+    // Same-window transition from Vte.Terminal pane to GUI child control still fails closed to copy-only
+    const decSwitch = verifyDeliveryTarget(vtePane, urlChild);
+    assertEq(decSwitch.allowClipboard, true, 'same-window pane->child still allows clipboard');
+    assertEq(decSwitch.allowPaste, false, 'same-window pane->child denies paste');
+    assertEq(decSwitch.reason, 'target_focus_changed', 'reason target_focus_changed');
+
+    // IBus explicit GUI purpose inside terminal app also selects Ctrl+V
+    const ibusNumChild = classifyFocusSignals({
+        windowId: 1203,
+        wmClass: 'Ptyxis',
+        appId: 'org.gnome.Ptyxis',
+        hasIBusFocus: true,
+        ibusPurpose: IBUS_PURPOSE.NUMBER,
+        ibusHints: IBUS_HINT.NONE,
+        focusGeneration: 1,
+    });
+    assertEq(ibusNumChild.is_terminal, false, 'IBus NUMBER child overrides terminal flag');
+    assertEq(ibusNumChild.paste_chord, 'ctrl_v', 'IBus NUMBER child selects ctrl_v');
+});
+
+test('transient popup focus-steal (e.g. wl-paste) preserves password sensitivity during brief async text-input re-enable gap', () => {
+    const {state, env} = makeMockEnv();
+    const tracker = createFocusTracker(env);
+    const unsub = tracker.watchFocusChanges(() => {});
+
+    // 1. Password window focused with Wayland PASSWORD purpose
+    state.nowMs = 2000;
+    state.display.focus_window = makeWindow(1301, 'app.inkwisp.QaPassword', 'app.inkwisp.QaPassword', 8000);
+    state.im.currentFocus = makeImFocus(true);
+    state.im.content_purpose = CLUTTER_PURPOSE.PASSWORD;
+    state.im.content_hints = CLUTTER_HINT.NONE;
+    const snapPw = tracker.captureFocusSnapshot();
+    assertEq(snapPw.is_sensitive, true, 'initial password snapshot sensitive');
+
+    // 2. Transient wl-paste window steals focus briefly, then returns focus to same window_id
+    //    5ms before GTK4 re-commits zwp_text_input_v3.enable()
+    state.nowMs = 2020;
+    state.im.currentFocus = null;
+    state.display.focus_window = makeWindow(1399, 'wl-paste', 'wl-paste', 8099);
+    state.display.emit('notify::focus-window');
+
+    state.nowMs = 2045;
+    state.display.focus_window = makeWindow(1301, 'app.inkwisp.QaPassword', 'app.inkwisp.QaPassword', 8000);
+    state.display.emit('notify::focus-window');
+    // currentFocus is STILL null during the 5-20ms async GTK4 re-enable window
+    const snapGap = tracker.captureFocusSnapshot();
+    assertEq(snapGap.is_sensitive, true, 'password stays sensitive during transient 250ms re-enable gap');
+    const decGap = tracker.verifyDeliveryTarget(1301, snapGap);
+    assertEq(decGap.allowClipboard, false, 'hard-cancels clipboard during transient gap');
+    assertEq(decGap.allowPaste, false, 'hard-cancels paste during transient gap');
+    assertEq(decGap.reason, 'sensitive_focus', 'reason sensitive_focus');
+
+    // 3. Once the same window focuses a confirmed non-sensitive editable entry, grace clears immediately
+    state.nowMs = 2060;
+    state.im.currentFocus = makeImFocus(true);
+    state.im.content_purpose = CLUTTER_PURPOSE.NORMAL;
+    state.im.content_hints = CLUTTER_HINT.NONE;
+    const snapNormal = tracker.captureFocusSnapshot();
+    assertEq(snapNormal.is_sensitive, false, 'non-sensitive editable clears grace immediately');
+    assertEq(snapNormal.is_editable, true, 'non-sensitive editable confirmed');
+
+    // 4. Grace also expires cleanly after >250ms if window moves to a non-editable control
+    state.nowMs = 3000;
+    state.im.currentFocus = makeImFocus(true);
+    state.im.content_purpose = CLUTTER_PURPOSE.PASSWORD;
+    tracker.captureFocusSnapshot();
+    state.nowMs = 3300;
+    state.im.currentFocus = null;
+    const snapExpired = tracker.captureFocusSnapshot();
+    assertEq(snapExpired.is_sensitive, false, 'grace expires cleanly after 250ms');
+    assertEq(snapExpired.is_editable, false, 'still fails closed non-editable');
+
+    unsub();
+});
+
 print(`\nfocus.js unit test summary: ${passed} passed, ${failed} failed`);
 if (failed > 0)
     imports.system.exit(1);
