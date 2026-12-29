@@ -28,11 +28,17 @@ Canonical spawn invocation:
 
 ```text
 inkwisp-engine serve --stdio \
-  --device <cpu|cuda|auto> \
+  --device <cpu|cuda|hybrid|auto> \
   --quantization <int8|fp16|fp32> \
   --language <en|auto|...> \
   --mode <clean|verbatim>
 ```
+
+Device modes:
+- `cpu`: CPU encoder + CPU decoder + CPU preprocessor (`CPUExecutionProvider`, 0 MiB dGPU VRAM).
+- `cuda`: GPU encoder + GPU decoder with IO-bound KV cache (`CUDAExecutionProvider`) + CPU preprocessor. Fails explicitly with `BACKEND_ERROR` instead of silently falling back to CPU.
+- `hybrid` (alias `cuda-cpu`): GPU encoder (`CUDAExecutionProvider`) + CPU decoder (`CPUExecutionProvider`) + CPU preprocessor to compare token-loop transfer overhead against full GPU.
+- `auto`: Selects `cuda` when `CUDAExecutionProvider` is available, otherwise `cpu`.
 
 Optional flags:
 - `--threads <N>`: CPU intra-op thread count override (`INKWISP_ENGINE_THREADS`).
@@ -56,6 +62,8 @@ After verifying model SHA-256 checksums, loading the ONNX Runtime sessions, disa
   "model_revision": "6ce832f4e483165db459b89e41fddb5fa764778f",
   "device": "cpu",
   "provider": "CPUExecutionProvider",
+  "encoder_provider": "CPUExecutionProvider",
+  "decoder_provider": "CPUExecutionProvider",
   "quantization": "int8",
   "threads": 6,
   "load_ms": 1150.4,
@@ -113,6 +121,8 @@ Response:
   "model_revision": "6ce832f4e483165db459b89e41fddb5fa764778f",
   "device": "cpu",
   "provider": "CPUExecutionProvider",
+  "encoder_provider": "CPUExecutionProvider",
+  "decoder_provider": "CPUExecutionProvider",
   "quantization": "int8",
   "rss_mb": 640.2,
   "requests_served": 12
