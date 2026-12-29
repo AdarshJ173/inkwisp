@@ -445,25 +445,63 @@ impl Coordinator {
             return DeliveryDecision::Empty { detail };
         }
 
-        // 5. Trusted GNOME Shell dock delivery with strict focus-match check.
+        // 5. Trusted GNOME Shell dock delivery with strict focus + editable-field check.
         if self.dock_connected && self.dock_can_deliver {
-            let start_win = self
-                .start_focus
-                .as_ref()
-                .map(|f| f.window_id)
-                .unwrap_or(0);
+            let start_focus = self.start_focus.as_ref();
             let current_focus = self.latest_focus.as_ref();
+            let start_win = start_focus.map(|f| f.window_id).unwrap_or(0);
             let current_win = current_focus.map(|f| f.window_id).unwrap_or(0);
 
-            let focus_matches = start_win != 0 && current_win != 0 && start_win == current_win;
-            if focus_matches {
-                let is_terminal = current_focus
-                    .map(|f| f.is_terminal || config.is_terminal(&f.wm_class, &f.app_id))
+            let window_matches = start_win != 0 && current_win != 0 && start_win == current_win;
+
+            // Defense-in-depth: if the extension supplied editable-target metadata,
+            // enforce confirmed editable field AND unchanged control `target_key`.
+            let focus_is_confirmed_editable = |f: &FocusSnapshot| -> bool {
+                if f.is_editable == Some(false) {
+                    return false;
+                }
+                if let Some(ref conf) = f.editable_confidence {
+                    if conf != "confirmed" {
+                        return false;
+                    }
+                }
+                if f.paste_chord.as_deref() == Some("none") {
+                    return false;
+                }
+                true
+            };
+
+            let editable_ok = start_focus
+                .map(focus_is_confirmed_editable)
+                .unwrap_or(false)
+                && current_focus
+                    .map(focus_is_confirmed_editable)
                     .unwrap_or(false);
-                let paste_chord = if is_terminal {
-                    PasteChord::CtrlShiftV
-                } else {
-                    PasteChord::CtrlV
+
+            let target_key_matches = match (
+                start_focus.and_then(|f| f.target_key.as_deref()),
+                current_focus.and_then(|f| f.target_key.as_deref()),
+            ) {
+                (Some(a), Some(b)) => !a.is_empty() && a == b,
+                (None, None) => true,
+                // One side provided a control fingerprint and the other didn't -> unverifiable.
+                _ => false,
+            };
+
+            if window_matches && editable_ok && target_key_matches {
+                let paste_chord = match current_focus.and_then(|f| f.paste_chord.as_deref()) {
+                    Some("ctrl_shift_v") => PasteChord::CtrlShiftV,
+                    Some("ctrl_v") => PasteChord::CtrlV,
+                    _ => {
+                        let is_terminal = current_focus
+                            .map(|f| f.is_terminal || config.is_terminal(&f.wm_class, &f.app_id))
+                            .unwrap_or(false);
+                        if is_terminal {
+                            PasteChord::CtrlShiftV
+                        } else {
+                            PasteChord::CtrlV
+                        }
+                    }
                 };
                 return DeliveryDecision::DeliverDock {
                     session_id,
@@ -473,7 +511,7 @@ impl Coordinator {
                 };
             }
 
-            // Focus changed mid-session or unverifiable -> copy-only, NEVER blind paste.
+            // Focus changed, non-editable/ambiguous field, or unverifiable -> copy-only, NEVER blind paste.
             return DeliveryDecision::DeliverDock {
                 session_id,
                 action: DeliverAction::CopyOnly,
@@ -574,6 +612,7 @@ mod tests {
             is_terminal: true,
             screen_locked: false,
             is_sensitive: false,
+            ..Default::default()
         }
     }
 
@@ -586,6 +625,7 @@ mod tests {
             is_terminal: false,
             screen_locked: false,
             is_sensitive: false,
+            ..Default::default()
         }
     }
 
@@ -748,5 +788,59 @@ mod tests {
         let txt = sanitize_transcript("hello outside gnome");
         let decision = c.evaluate_delivery(1, &txt, false, false, &cfg);
         assert_eq!(decision, DeliveryDecision::FallbackWlCopy { session_id: 1 });
+    }
+
+    #[test]
+    fn non_editable_or_target_key_drift_downgrades_to_copy_only() {
+        let cfg = Config::default();
+        let mut c = Coordinator::new(&cfg);
+        c.set_dock_status(true, true);
+        let t0 = Instant::now();
+
+        // Case 1: ambiguous/non-editable browser canvas -> CopyOnly even with same window_id.
+        let mut f = editor_focus(500);
+        f.is_editable = Some(false);
+        f.editable_confidence = Some("non_editable".to_string());
+        f.paste_chord = Some("none".to_string());
+        f.target_key = Some("win:500:none".to_string());
+        c.handle_start(t0, Some(f), &cfg);
+        c.handle_stop(t0 + Duration::from_millis(250), None, &cfg);
+        let txt = sanitize_transcript("do not trigger browser shortcuts");
+        let decision = c.evaluate_delivery(1, &txt, false, false, &cfg);
+        assert_eq!(
+            decision,
+            DeliveryDecision::DeliverDock {
+                session_id: 1,
+                action: DeliverAction::CopyOnly,
+                expected_window_id: 0,
+                paste_chord: PasteChord::CtrlV,
+            }
+        );
+
+        // Case 2: same window_id, confirmed editable at start, but control target_key changed!
+        c.handle_outcome(t0, 1, DockState::Copied, None, &cfg);
+        c.handle_auto_idle(1);
+        let mut start_f = editor_focus(600);
+        start_f.is_editable = Some(true);
+        start_f.editable_confidence = Some("confirmed".to_string());
+        start_f.paste_chord = Some("ctrl_v".to_string());
+        start_f.target_key = Some("win:600:ti:1".to_string());
+
+        let mut moved_f = start_f.clone();
+        moved_f.target_key = Some("win:600:ti:2".to_string());
+
+        c.handle_start(t0 + Duration::from_secs(1), Some(start_f), &cfg);
+        c.handle_focus_update(t0 + Duration::from_millis(1200), moved_f, &cfg);
+        c.handle_stop(t0 + Duration::from_millis(1400), None, &cfg);
+        let decision2 = c.evaluate_delivery(2, &txt, false, false, &cfg);
+        assert_eq!(
+            decision2,
+            DeliveryDecision::DeliverDock {
+                session_id: 2,
+                action: DeliverAction::CopyOnly,
+                expected_window_id: 0,
+                paste_chord: PasteChord::CtrlV,
+            }
+        );
     }
 }

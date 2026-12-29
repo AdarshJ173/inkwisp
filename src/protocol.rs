@@ -68,6 +68,22 @@ pub struct FocusSnapshot {
     pub screen_locked: bool,
     #[serde(alias = "sensitive")]
     pub is_sensitive: bool,
+    /// Explicit editable-field signal from Wayland text-input-v3 or IBus context.
+    /// `None` preserves backwards compatibility with minimal clients that omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_editable: Option<bool>,
+    /// `"confirmed" | "ambiguous" | "non_editable" | "none"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editable_confidence: Option<String>,
+    /// `"ctrl_shift_v" | "ctrl_v" | "none"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paste_chord: Option<String>,
+    /// Opaque control-focus fingerprint detecting same-window target changes (no text/titles).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_key: Option<String>,
+    /// `"wayland_text_input" | "ibus_context" | "none"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal_source: Option<String>,
 }
 
 impl FocusSnapshot {
@@ -187,6 +203,16 @@ pub enum ClientRequest {
         screen_locked: Option<bool>,
         #[serde(default, alias = "sensitive")]
         is_sensitive: Option<bool>,
+        #[serde(default)]
+        is_editable: Option<bool>,
+        #[serde(default)]
+        editable_confidence: Option<String>,
+        #[serde(default)]
+        paste_chord: Option<String>,
+        #[serde(default)]
+        target_key: Option<String>,
+        #[serde(default)]
+        signal_source: Option<String>,
     },
     #[serde(alias = "deliver_reply")]
     DeliveryAck {
@@ -218,6 +244,11 @@ impl ClientRequest {
             is_terminal,
             screen_locked,
             is_sensitive,
+            is_editable,
+            editable_confidence,
+            paste_chord,
+            target_key,
+            signal_source,
         } = self
         {
             if let Some(f) = focus {
@@ -231,6 +262,11 @@ impl ClientRequest {
                 is_terminal: is_terminal.unwrap_or(false),
                 screen_locked: screen_locked.unwrap_or(false),
                 is_sensitive: is_sensitive.unwrap_or(false),
+                is_editable: *is_editable,
+                editable_confidence: editable_confidence.clone(),
+                paste_chord: paste_chord.clone(),
+                target_key: target_key.clone(),
+                signal_source: signal_source.clone(),
             });
         }
         None
