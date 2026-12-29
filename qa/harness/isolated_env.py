@@ -688,13 +688,104 @@ class IsolatedDesktopSession:
     def clear_clipboard(self) -> None:
         self.run_cmd(["wl-copy", "--clear"], timeout_s=2.0)
 
+    def install_qa_screenshot_helper(self) -> str:
+        """Install a tiny QA-only screenshot extension strictly inside the isolated temp root.
+
+        GNOME Shell 51 restricts external callers of `org.gnome.Shell.Screenshot`.
+        This helper runs exclusively inside the ephemeral headless session's
+        `XDG_DATA_HOME` and invokes `Shell.Screenshot` on the virtual monitor.
+        """
+        uuid = "inkwisp-qa-shot@inkwisp.app"
+        dest = self.extensions_dir / uuid
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "metadata.json").write_text(
+            json.dumps(
+                {
+                    "uuid": uuid,
+                    "name": "Inkwisp QA Isolated Screenshot Helper",
+                    "description": "QA-only isolated headless GNOME Shell screenshot helper",
+                    "shell-version": ["51"],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (dest / "extension.js").write_text(
+            """import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+import Shell from 'gi://Shell';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+const IFACE_XML = `
+<node>
+  <interface name="app.inkwisp.QaShot">
+    <method name="Capture">
+      <arg type="s" direction="in" name="path"/>
+      <arg type="b" direction="in" name="includeCursor"/>
+      <arg type="b" direction="out" name="ok"/>
+    </method>
+  </interface>
+</node>`;
+
+export default class QaShotExtension extends Extension {
+    enable() {
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE_XML, this);
+        this._dbus.export(Gio.DBus.session, '/app/inkwisp/QaShot');
+    }
+
+    disable() {
+        if (this._dbus) {
+            this._dbus.unexport();
+            this._dbus = null;
+        }
+    }
+
+    CaptureAsync(params, invocation) {
+        const [outPath, includeCursor] = params;
+        const file = Gio.File.new_for_path(outPath);
+        const stream = file.replace(
+            null,
+            false,
+            Gio.FileCreateFlags.REPLACE_DESTINATION,
+            null
+        );
+        const shot = new Shell.Screenshot();
+        shot.screenshot(Boolean(includeCursor), stream, (obj, res) => {
+            try {
+                obj.screenshot_finish(res);
+                stream.close(null);
+                invocation.return_value(new GLib.Variant('(b)', [true]));
+            } catch (e) {
+                try {
+                    stream.close(null);
+                } catch (_err) {
+                    // ignore
+                }
+                invocation.return_error_literal(
+                    Gio.IOErrorEnum,
+                    Gio.IOErrorEnum.FAILED,
+                    String(e)
+                );
+            }
+        });
+    }
+}
+""",
+            encoding="utf-8",
+        )
+        return uuid
+
     def capture_isolated_screenshot(self, out_path: Path, include_cursor: bool = False) -> Path:
         """Capture PNG of ONLY the isolated headless GNOME Shell framebuffer.
 
-        Uses the private session's `org.gnome.Shell.Screenshot` D-Bus interface;
-        refuses to run unless the isolated headless GNOME Shell is active.
+        Refuses to run unless the isolated headless GNOME Shell and its private
+        temp D-Bus session are active.
         """
-        if self._gnome_proc is None or self._gnome_proc.poll() is not None:
+        bus_addr = self.env.get("DBUS_SESSION_BUS_ADDRESS", "")
+        if not self.wayland_display or str(self.root) not in bus_addr:
             raise RuntimeError("Isolated headless GNOME Shell is not running")
         out_path = Path(out_path).resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -704,14 +795,13 @@ class IsolatedDesktopSession:
                 "call",
                 "--session",
                 "--dest",
-                "org.gnome.Shell.Screenshot",
+                "org.gnome.Shell",
                 "--object-path",
-                "/org/gnome/Shell/Screenshot",
+                "/app/inkwisp/QaShot",
                 "--method",
-                "org.gnome.Shell.Screenshot.Screenshot",
-                "true" if include_cursor else "false",
-                "false",
+                "app.inkwisp.QaShot.Capture",
                 str(out_path),
+                "true" if include_cursor else "false",
             ],
             timeout_s=8.0,
         )
