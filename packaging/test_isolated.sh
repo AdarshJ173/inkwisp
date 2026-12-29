@@ -113,6 +113,45 @@ chmod +x "${INKWISP_ENGINE_VENV}/bin/inkwisp-engine"
 EOF
   chmod +x "${TEST_REPO}/engine/scripts/install_env.sh"
 
+  # Stub native/build.sh and native/fetch-models.sh
+  mkdir -p "${TEST_REPO}/native"
+  cat >"${TEST_REPO}/native/build.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+INSTALL_BIN=""
+BUILD_DIR=""
+VULKAN=""
+CUDA=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install-bin) INSTALL_BIN="$2"; shift 2 ;;
+    --build-dir) BUILD_DIR="$2"; shift 2 ;;
+    --vulkan=*) VULKAN="${1#--vulkan=}"; shift ;;
+    --cuda=*) CUDA="${1#--cuda=}"; shift ;;
+    *) shift ;;
+  esac
+done
+[[ -n "$INSTALL_BIN" && -n "$BUILD_DIR" ]]
+mkdir -p "$(dirname "$INSTALL_BIN")" "$BUILD_DIR"
+printf 'vulkan=%s cuda=%s\n' "$VULKAN" "$CUDA" >"${BUILD_DIR}/build-flags.txt"
+cat >"$INSTALL_BIN" <<EOB
+#!/usr/bin/env bash
+echo "inkwisp-native-engine-stub vulkan=${VULKAN} cuda=${CUDA}"
+EOB
+chmod +x "$INSTALL_BIN"
+EOF
+  chmod +x "${TEST_REPO}/native/build.sh"
+
+  cat >"${TEST_REPO}/native/fetch-models.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+VAR="${1:-q8_0}"
+MODEL_DIR="${INKWISP_MODELS_DIR}/cohere-transcribe-2.0-nano-gguf"
+mkdir -p "$MODEL_DIR"
+printf 'stub-gguf-%s\n' "$VAR" >"${MODEL_DIR}/cohere-transcribe-2.0-nano-${VAR^^}.gguf"
+EOF
+  chmod +x "${TEST_REPO}/native/fetch-models.sh"
+
   # Stub GNOME 51 extension with extra JS modules, prefs.js, and GSettings schema.
   EXT_FIX="${TEST_REPO}/dock/gnome-extension/${INKWISP_EXT_UUID}"
   mkdir -p "${EXT_FIX}/schemas"
@@ -172,7 +211,42 @@ PREFIX="${ISO_HOME}/.local"
 # Test dry-run writes nothing.
 "${TEST_REPO}/install.sh" --prefix "$PREFIX" --no-enable --dry-run >/dev/null
 assert_absent "${PREFIX}/bin/inkwisp"
+assert_absent "${XDG_CONFIG_HOME}/inkwisp/config.toml"
 pass "install.sh --dry-run performs zero filesystem writes"
+
+# Test strict validation rejects mismatched backend/device/variant combinations.
+assert_invalid_opts() {
+  if "${TEST_REPO}/install.sh" --prefix "$PREFIX" --no-enable --dry-run "$@" >/dev/null 2>&1; then
+    fail "Expected invalid options to fail: $*"
+  fi
+}
+assert_invalid_opts --backend onnx --device vulkan
+assert_invalid_opts --backend onnx --variant q8_0
+assert_invalid_opts --backend native --variant fp32
+assert_invalid_opts --backend native --device hybrid
+assert_invalid_opts --cuda --device cpu
+pass "Unambiguous backend/device/variant validation rejects mismatched combinations"
+
+# Helper to verify TOML [engine] values cleanly.
+assert_config_engine() {
+  local cfg_path="$1"
+  local want_backend="$2"
+  local want_device="$3"
+  local want_quant="$4"
+  python3 - "$cfg_path" "$want_backend" "$want_device" "$want_quant" <<'PY'
+import sys
+import tomllib
+
+path, wb, wd, wq = sys.argv[1:5]
+with open(path, "rb") as fh:
+    data = tomllib.load(fh)
+eng = data.get("engine") or {}
+got = (eng.get("backend"), eng.get("device"), eng.get("quantization"))
+want = (wb, wd, wq)
+if got != want:
+    raise SystemExit(f"{path} [engine] mismatch: got {got!r}, expected {want!r}")
+PY
+}
 
 # Test fresh install (with systemd unit verification).
 # In --real mode skip remote model download so validation stays fast and offline.
@@ -183,6 +257,8 @@ fi
 INKWISP_INIT_SYSTEM=systemd "${TEST_REPO}/install.sh" "${FRESH_FLAGS[@]}"
 assert_exec "${PREFIX}/bin/inkwisp"
 assert_exec "${PREFIX}/bin/inkwisp-engine"
+assert_file "${XDG_CONFIG_HOME}/inkwisp/config.toml"
+assert_config_engine "${XDG_CONFIG_HOME}/inkwisp/config.toml" "onnx" "cpu" "int8"
 assert_file "${XDG_DATA_HOME}/inkwisp/install-manifest.env"
 assert_file "${XDG_CONFIG_HOME}/systemd/user/inkwisp.service"
 assert_absent "${XDG_CONFIG_HOME}/autostart/inkwisp.desktop"
@@ -251,12 +327,103 @@ if not any(b in raw for b in expected_bins):
 PY
   pass "Installed inkwisp doctor --json resolves isolated engine binary (read-only)"
 
-  # Verify all declared schema keys are readable from compiled schema.
+  # Verify Copilot and focus modules + all 7 declared schema keys are installed.
+  for req_js in extension.js prefs.js copilot.js copilot-state.js focus.js bridge.js protocol.js renderer.js state.js; do
+    assert_file "${EXT_DEST}/${req_js}"
+  done
   for key in copilot-key-enabled toggle-shortcut idle-visibility motion-mode monitor-mode delivery-mode socket-path; do
     gsettings --schemadir "${EXT_DEST}/schemas" get "$INKWISP_EXT_SCHEMA_ID" "$key" >/dev/null \
       || fail "Compiled schema missing key: $key"
   done
-  pass "All 7 GNOME extension GSettings schema keys validated via gsettings --schemadir"
+  copilot_enabled="$(gsettings --schemadir "${EXT_DEST}/schemas" get "$INKWISP_EXT_SCHEMA_ID" copilot-key-enabled)"
+  [[ "$copilot_enabled" == "true" ]] || fail "Expected copilot-key-enabled=true, got: $copilot_enabled"
+  pass "All 9 GNOME extension modules (including Copilot/focus/prefs) and 7 schema keys validated"
+fi
+
+# Test ONNX CUDA install auto-pairs device=cuda and quantization=fp16 (never cpu/int8) in fixture mode.
+if [[ "$IS_REAL" == "0" ]]; then
+  CUDA_HOME="${TMP_ROOT}/home-cuda"
+  mkdir -p "$CUDA_HOME"
+  HOME="$CUDA_HOME" \
+  XDG_CONFIG_HOME="${CUDA_HOME}/.config" \
+  XDG_DATA_HOME="${CUDA_HOME}/.local/share" \
+  XDG_CACHE_HOME="${CUDA_HOME}/.cache" \
+  XDG_STATE_HOME="${CUDA_HOME}/.local/state" \
+  INKWISP_INIT_SYSTEM=systemd \
+    "${TEST_REPO}/install.sh" --prefix "${CUDA_HOME}/.local" --cuda --no-enable >/dev/null
+  assert_config_engine "${CUDA_HOME}/.config/inkwisp/config.toml" "onnx" "cuda" "fp16"
+  assert_file "${CUDA_HOME}/.cache/inkwisp/models/stub-model/model.fp16.onnx"
+  pass "ONNX --cuda install unambiguously pairs device=cuda with quantization=fp16"
+fi
+
+# Test Native Vulkan Q8_0 / Q4_K_M install (ZERO Python venv created!) + --reconfigure + clean uninstall.
+NAT_HOME="${TMP_ROOT}/home-native"
+mkdir -p "$NAT_HOME"
+NAT_PREFIX="${NAT_HOME}/.local"
+NAT_ENV=(
+  env
+  HOME="$NAT_HOME"
+  XDG_CONFIG_HOME="${NAT_HOME}/.config"
+  XDG_DATA_HOME="${NAT_HOME}/.local/share"
+  XDG_CACHE_HOME="${NAT_HOME}/.cache"
+  XDG_STATE_HOME="${NAT_HOME}/.local/state"
+  INKWISP_INIT_SYSTEM=systemd
+)
+
+if [[ "$IS_REAL" == "0" || -x "${REPO_ROOT}/native/build.sh" || -n "${INKWISP_NATIVE_BINARY:-}" ]]; then
+  NAT_FLAGS=(--prefix "$NAT_PREFIX" --backend native --device vulkan:dgpu --variant q8_0 --no-enable)
+  if [[ "$IS_REAL" == "1" ]]; then
+    NAT_FLAGS+=(--skip-model-download)
+  fi
+  "${NAT_ENV[@]}" "${TEST_REPO}/install.sh" "${NAT_FLAGS[@]}"
+  assert_exec "${NAT_PREFIX}/bin/inkwisp"
+  assert_exec "${NAT_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine"
+  assert_exec "${NAT_PREFIX}/bin/inkwisp-native-engine"
+  assert_absent "${NAT_HOME}/.local/share/inkwisp/venv"
+  assert_absent "${NAT_PREFIX}/bin/inkwisp-engine"
+  assert_config_engine "${NAT_HOME}/.config/inkwisp/config.toml" "native" "vulkan:dgpu" "q8_0"
+  if [[ "$IS_REAL" == "0" ]]; then
+    assert_file "${NAT_HOME}/.cache/inkwisp/models/cohere-transcribe-2.0-nano-gguf/cohere-transcribe-2.0-nano-Q8_0.gguf"
+    grep -qx 'vulkan=on cuda=off' "${NAT_HOME}/.cache/inkwisp/native-build/build-flags.txt" \
+      || fail "Native Vulkan install passed wrong build flags"
+  fi
+  pass "Native Vulkan Q8_0 install verified with zero Python venv"
+
+  # Test --reconfigure updates [engine] to Q4_K_M while preserving other settings.
+  cat >"${NAT_HOME}/.config/inkwisp/config.toml" <<'EOF'
+# User note preserved
+[engine]
+backend = "native"
+device = "vulkan:dgpu"
+quantization = "q8_0"
+language = "en"
+
+[audio]
+min_speech_ms = 150
+EOF
+  NAT_RECONF_FLAGS=(--prefix "$NAT_PREFIX" --backend native --device vulkan --variant q4_k_m --reconfigure --no-enable)
+  if [[ "$IS_REAL" == "1" ]]; then
+    NAT_RECONF_FLAGS+=(--skip-model-download)
+  fi
+  "${NAT_ENV[@]}" "${TEST_REPO}/install.sh" "${NAT_RECONF_FLAGS[@]}"
+  assert_config_engine "${NAT_HOME}/.config/inkwisp/config.toml" "native" "vulkan" "q4_k_m"
+  grep -qx 'language = "en"' "${NAT_HOME}/.config/inkwisp/config.toml" || fail "--reconfigure dropped [engine].language"
+  grep -qx 'min_speech_ms = 150' "${NAT_HOME}/.config/inkwisp/config.toml" || fail "--reconfigure dropped [audio] section"
+  pass "Native Vulkan Q4_K_M --reconfigure updates [engine] cleanly while preserving user config"
+
+  # Test native default uninstall removes worker binary & build cache while preserving GGUF models & config.
+  mkdir -p "${NAT_HOME}/.cache/inkwisp/models/cohere-transcribe-2.0-nano-gguf"
+  printf 'gguf-sentinel\n' >"${NAT_HOME}/.cache/inkwisp/models/cohere-transcribe-2.0-nano-gguf/sentinel.gguf"
+  "${NAT_ENV[@]}" "${TEST_REPO}/uninstall.sh" --no-live
+  assert_absent "${NAT_PREFIX}/bin/inkwisp-native-engine"
+  assert_absent "${NAT_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine"
+  assert_absent "${NAT_HOME}/.cache/inkwisp/native-build"
+  assert_file "${NAT_HOME}/.config/inkwisp/config.toml"
+  assert_file "${NAT_HOME}/.cache/inkwisp/models/cohere-transcribe-2.0-nano-gguf/sentinel.gguf"
+  "${NAT_ENV[@]}" "${TEST_REPO}/uninstall.sh" --no-live --purge
+  assert_absent "${NAT_HOME}/.cache/inkwisp"
+  assert_absent "${NAT_HOME}/.config/inkwisp"
+  pass "Native uninstall removes binary + build cache while preserving/purging GGUF models cleanly"
 fi
 
 # Test non-clobbering update (user config.toml & cached models survive reinstall).
