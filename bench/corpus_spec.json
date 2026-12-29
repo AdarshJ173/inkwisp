@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "name": "inkwisp-public-asr-bench-v1",
+  "description": "Small reproducible public human-speech ASR benchmark covering clean read English (LibriSpeech test-clean), spontaneous Indian English (Voice Arena Monsoon en-IN), UK & Ireland dictation/assistant prompts (OpenSLR SLR83), >35s continuous multi-sentence passages (for VAD/chunking), and synthetic silence/low-noise edge cases.",
+  "audio_format": {
+    "sample_rate": 16000,
+    "channels": 1,
+    "sample_width_bytes": 2,
+    "codec": "pcm_s16le",
+    "container": "wav"
+  },
+  "duration_buckets": {
+    "short_lt4s": { "min_s": 0.0, "max_s": 4.0 },
+    "medium_4_15s": { "min_s": 4.0, "max_s": 15.0 },
+    "long_15_35s": { "min_s": 15.0, "max_s": 35.0 },
+    "long_gt35s": { "min_s": 35.0, "max_s": null }
+  },
+  "sources": {
+    "librispeech_clean": {
+      "dataset": "openslr/librispeech_asr",
+      "config": "clean",
+      "split": "test",
+      "license": "CC-BY-4.0",
+      "homepage_url": "https://www.openslr.org/12",
+      "dataset_url": "https://huggingface.co/datasets/openslr/librispeech_asr",
+      "accent": "us_general",
+      "style": "read_audiobook",
+      "selection_rule": "Deterministic 3 rows from each of 5 spaced 100-row windows (offsets 0, 500, 1000, 1500, 2000), disjoint from long_gt35s consecutive passages.",
+      "row_indices": [
+        0, 5, 78,
+        500, 525, 543,
+        1000, 1043, 1050,
+        1500, 1529, 1575,
+        2000, 2054, 2098
+      ]
+    },
+    "monsoon_en_in": {
+      "dataset": "VoiceArena/MonsoonASR-Open-ASR-leaderboard-en-IN",
+      "config": "default",
+      "split": "test",
+      "license": "CC-BY-4.0",
+      "homepage_url": "https://huggingface.co/blog/open-asr-leaderboard-global-south",
+      "dataset_url": "https://huggingface.co/datasets/VoiceArena/MonsoonASR-Open-ASR-leaderboard-en-IN",
+      "accent": "en_in",
+      "style": "spontaneous_conversational",
+      "selection_rule": "First 12 contiguous rows (indices 0..11) of public test split with no filtering or cherry-picking (12 distinct speakers across 10 Indian states).",
+      "row_indices": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    },
+    "uk_ireland_dialects": {
+      "dataset": "ylacombe/english_dialects",
+      "license": "CC-BY-SA-4.0",
+      "homepage_url": "https://www.openslr.org/83/",
+      "dataset_url": "https://huggingface.co/datasets/ylacombe/english_dialects",
+      "style": "read_assistant",
+      "selection_rule": "First 2 rows (indices 0, 1) from each of 4 UK/Ireland accent configs.",
+      "configs": [
+        { "config": "scottish_female", "split": "train", "accent": "scottish", "row_indices": [0, 1] },
+        { "config": "irish_male", "split": "train", "accent": "irish", "row_indices": [0, 1] },
+        { "config": "welsh_female", "split": "train", "accent": "welsh", "row_indices": [0, 1] },
+        { "config": "northern_male", "split": "train", "accent": "northern_uk", "row_indices": [0, 1] }
+      ]
+    },
+    "long_gt35s": {
+      "dataset": "openslr/librispeech_asr",
+      "config": "clean",
+      "split": "test",
+      "license": "CC-BY-4.0",
+      "homepage_url": "https://www.openslr.org/12",
+      "dataset_url": "https://huggingface.co/datasets/openslr/librispeech_asr",
+      "accent": "us_general",
+      "style": "read_long_concat",
+      "gap_s": 0.4,
+      "selection_rule": "Two continuous >35s audiobook passages deterministically reconstructed from consecutive same-speaker, same-chapter LibriSpeech test-clean utterances joined with 0.4s digital silence.",
+      "passages": [
+        { "id": "long_ls_01", "row_indices": [1, 2, 3, 4] },
+        { "id": "long_ls_02", "row_indices": [79, 80, 81, 82] }
+      ]
+    },
+    "silence_edge": {
+      "license": "Public-Domain-Synthetic",
+      "accent": "none",
+      "style": "synthetic_silence",
+      "seed": 20261229,
+      "clips": [
+        { "id": "edge_silence_1p5s", "kind": "digital_silence", "duration_s": 1.5 },
+        { "id": "edge_silence_5p0s", "kind": "digital_silence", "duration_s": 5.0 },
+        { "id": "edge_low_noise_3p0s", "kind": "white_noise_dbfs", "duration_s": 3.0, "level_dbfs": -55.0 }
+      ]
+    }
+  }
+}

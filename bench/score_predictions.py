@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Score external prediction JSONL files or summarize saved benchmark JSON results into Markdown."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from metrics import evaluate_predictions
+from prepare_corpus import default_cache_dir
+
+
+def fmt(val: Any, suffix: str = "") -> str:
+    if val is None:
+        return "n/a"
+    return f"{val}{suffix}"
+
+
+def score_jsonl(manifest_path: Path, predictions_path: Path, run_id: str, mode: str) -> dict[str, Any]:
+    manifest = {
+        e["id"]: e
+        for e in (json.loads(ln) for ln in manifest_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+    }
+    preds: list[dict[str, Any]] = []
+    for ln in predictions_path.read_text(encoding="utf-8").splitlines():
+        if not ln.strip():
+            continue
+        p = json.loads(ln)
+        cid = p["id"]
+        if cid not in manifest:
+            raise ValueError(f"Prediction id {cid!r} not found in manifest {manifest_path}")
+        m = manifest[cid]
+        preds.append(
+            {
+                "id": cid,
+                "subset": m["subset"],
+                "duration_bucket": m["duration_bucket"],
+                "duration_s": m["duration_s"],
+                "accent": m.get("accent"),
+                "style": m.get("style"),
+                "reference": m["reference"],
+                "hypothesis": p.get("hypothesis", p.get("text", "")),
+                "wall_ms": p.get("wall_ms"),
+                "infer_ms": p.get("infer_ms"),
+                "speech_detected": p.get("speech_detected"),
+            }
+        )
+    all_subsets = {e["subset"] for e in manifest.values()}
+    seen_subsets = {p["subset"] for p in preds}
+    return {
+        "run_id": run_id,
+        "timing_regime": "external_jsonl",
+        "config": {"mode": mode},
+        "scope": {
+            "is_full_corpus": len(preds) >= len(manifest) and seen_subsets >= all_subsets,
+            "subsets_included": sorted(seen_subsets),
+            "clips_evaluated": len(preds),
+        },
+        "cold_start": {},
+        "memory": {},
+        "evaluation": evaluate_predictions(preds),
+    }
+
+
+def render_markdown_table(results: list[dict[str, Any]]) -> str:
+    lines: list[str] = []
+    lines.append("### Overall Summary (Cold Load Separated from Warm Transcription)")
+    lines.append("")
+    lines.append(
+        "| Run ID | Scope | Mode | Cold Ready (ms) | Warm p50 (ms) | Warm p95 (ms) | "
+        "Agg RTF (RTFx) | All Speech WER | LibriSpeech WER | Monsoon en-IN WER | "
+        "UK/IE WER | Long >35s WER | Silence Halluc. | Peak RSS (MiB) | Peak GPU VRAM (MiB) |"
+    )
+    lines.append(
+        "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | ---: | ---: |"
+    )
+    for r in results:
+        scope = r.get("scope", {})
+        scope_str = "full (40)" if scope.get("is_full_corpus") else f"SUBSET ({scope.get('clips_evaluated')})"
+        mode = r.get("config", {}).get("mode", "n/a")
+        cold = r.get("cold_start", {}).get("cold_ready_ms")
+        ev = r["evaluation"]
+        ov_t = ev["overall_all_speech"]["timings"]
+        ov_a = ev["overall_all_speech"]["accuracy_open_asr"]
+        by_sub = ev["by_subset"]
+
+        def sub_wer(name: str) -> str:
+            if name not in by_sub or "accuracy_open_asr" not in by_sub[name]:
+                return "n/a"
+            return fmt(by_sub[name]["accuracy_open_asr"]["wer_pct"], "%")
+
+        sil = ev.get("silence_edge", {})
+        sil_str = (
+            f"{sil['hallucinated_clips']}/{sil['clips']} ({sil['total_hallucinated_words']}w)"
+            if sil.get("clips")
+            else "n/a"
+        )
+
+        mem = r.get("memory", {})
+        rss_kb = mem.get("worker_hwm_peak_kb") or mem.get("engine_rss_peak_kb")
+        rss_mib = round(rss_kb / 1024.0, 1) if rss_kb else None
+        vram = mem.get("worker_gpu_vram_peak_mib")
+
+        rtf_str = (
+            f"{ov_t['aggregate_rtf_wall']:.4f} ({ov_t['aggregate_rtfx_wall']}x)"
+            if ov_t.get("aggregate_rtf_wall") is not None
+            else "n/a"
+        )
+
+        lines.append(
+            f"| `{r['run_id']}` | {scope_str} | {mode} | {fmt(cold)} | "
+            f"{fmt(ov_t['wall_ms']['p50'])} | {fmt(ov_t['wall_ms']['p95'])} | {rtf_str} | "
+            f"{fmt(ov_a['wer_pct'], '%')} | {sub_wer('librispeech_clean')} | {sub_wer('monsoon_en_in')} | "
+            f"{sub_wer('uk_ireland_dialects')} | {sub_wer('long_gt35s')} | {sil_str} | "
+            f"{fmt(rss_mib)} | {fmt(vram)} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Score predictions JSONL or summarize benchmark JSON files.")
+    parser.add_argument("inputs", nargs="+", type=Path, help="Result .json files or prediction .jsonl files")
+    parser.add_argument("--manifest", type=Path, default=default_cache_dir() / "manifest.jsonl")
+    parser.add_argument("--mode", default="verbatim", help="Mode tag when scoring raw .jsonl predictions")
+    parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON summary output path")
+    args = parser.parse_args()
+
+    loaded: list[dict[str, Any]] = []
+    for p in args.inputs:
+        if p.suffix == ".jsonl":
+            loaded.append(score_jsonl(args.manifest, p, run_id=p.stem, mode=args.mode))
+        else:
+            loaded.append(json.loads(p.read_text(encoding="utf-8")))
+
+    md = render_markdown_table(loaded)
+    sys.stdout.write(md)
+    if args.json_out:
+        args.json_out.write_text(json.dumps(loaded, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
