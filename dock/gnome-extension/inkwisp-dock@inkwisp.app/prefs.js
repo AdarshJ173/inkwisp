@@ -13,7 +13,9 @@
 import Adw from 'gi://Adw?version=1';
 import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
+import Pango from 'gi://Pango';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
@@ -73,8 +75,8 @@ const SYSTEM_RESERVED = new Set([
 ]);
 
 export const IDLE_VISIBILITY_OPTIONS = Object.freeze([
-    {value: 'subtle', label: 'Subtle notch'},
-    {value: 'hidden', label: 'Hidden until active'},
+    {value: 'hidden', label: 'Hidden'},
+    {value: 'subtle', label: 'Subtle'},
 ]);
 
 export const MOTION_MODE_OPTIONS = Object.freeze([
@@ -84,8 +86,8 @@ export const MOTION_MODE_OPTIONS = Object.freeze([
 ]);
 
 export const MONITOR_MODE_OPTIONS = Object.freeze([
-    {value: 'active', label: 'Active display'},
-    {value: 'primary', label: 'Primary display'},
+    {value: 'active', label: 'Active'},
+    {value: 'primary', label: 'Primary'},
 ]);
 
 export const DELIVERY_MODE_OPTIONS = Object.freeze([
@@ -299,6 +301,389 @@ export function validateSocketPath(raw) {
     }
 
     return {valid: true, value: trimmed};
+}
+
+const MAX_NDJSON_LINE_BYTES = 65536;
+const RECONNECT_MIN_MS = 1500;
+const RECONNECT_MAX_MS = 10000;
+const LISTENING_TICK_MS = 250;
+
+const OUTCOME_META = Object.freeze({
+    pasted: {label: 'Pasted', tone: 'success'},
+    copied: {label: 'Copied', tone: 'success'},
+    no_speech_recognized: {label: 'No speech recognized', tone: 'warning'},
+    microphone_silent: {label: 'Microphone is silent', tone: 'warning'},
+    cancelled: {label: 'Cancelled', tone: 'warning'},
+    short_tap: {label: 'Short tap ignored', tone: 'warning'},
+    screen_locked: {label: 'Cancelled', tone: 'warning'},
+    sensitive_focus: {label: 'Cancelled', tone: 'warning'},
+    audio_capture_failed: {label: 'Microphone unavailable', tone: 'error'},
+    audio_stream_disconnected: {label: 'Microphone disconnected', tone: 'error'},
+    asr_failed: {label: 'Speech recognition failed', tone: 'error'},
+    delivery_timeout: {label: 'Paste timed out', tone: 'error'},
+    delivery_failed: {label: 'Clipboard unavailable', tone: 'error'},
+    error: {label: 'Dictation error', tone: 'error'},
+});
+
+const DETAIL_ALIASES = Object.freeze({
+    cancelled_screen_locked: 'screen_locked',
+    sensitive_window: 'sensitive_focus',
+    cancelled_sensitive: 'sensitive_focus',
+    clipboard_failed: 'delivery_failed',
+});
+
+const STATUS_DOT_TONES = Object.freeze([
+    'status-offline',
+    'status-ready',
+    'status-active',
+    'status-success',
+    'status-warning',
+    'status-error',
+]);
+
+const LIVE_STATUS_CSS = `
+.inkwisp-status-pill { padding: 4px 12px; border-radius: 9999px; background-color: alpha(currentColor, 0.06); border: 1px solid alpha(currentColor, 0.09); }
+.inkwisp-status-dot { min-width: 8px; min-height: 8px; border-radius: 9999px; background-color: alpha(currentColor, 0.35); }
+.inkwisp-status-dot.status-ready, .inkwisp-status-dot.status-success { background-color: #57e389; }
+.inkwisp-status-dot.status-active { background-color: #3584e4; }
+.inkwisp-status-dot.status-warning { background-color: #f6d32d; }
+.inkwisp-status-dot.status-error { background-color: #f66151; }
+`;
+
+export function resolveDiagnosticSocketPath(settingsSocketPath = '') {
+    const trimmed = typeof settingsSocketPath === 'string' ? settingsSocketPath.trim() : '';
+    if (trimmed.length > 0)
+        return trimmed;
+    const envSock = GLib.getenv('INKWISP_SOCKET') || GLib.getenv('INKWISP_CONTROL_SOCK');
+    if (envSock && envSock.trim().length > 0)
+        return envSock.trim();
+    return GLib.build_filenamev([GLib.get_user_runtime_dir(), 'inkwisp', 'control.sock']);
+}
+
+export function formatDurationLabel(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0)
+        return '';
+    const clamped = Math.min(ms, 3600000);
+    if (clamped < 1000)
+        return `${Math.round(clamped)}ms`;
+    if (clamped < 60000)
+        return `${(clamped / 1000).toFixed(1)}s`;
+    const s = Math.round(clamped / 1000);
+    return `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+export function mapStateAndDetailToOutcome(state, detail) {
+    const raw = typeof detail === 'string' ? detail : '';
+    const code = DETAIL_ALIASES[raw] ?? raw;
+    if (state === 'pasted' || state === 'copied')
+        return state;
+    if (state === 'cancelled')
+        return ['short_tap', 'screen_locked', 'sensitive_focus'].includes(code) ? code : 'cancelled';
+    if (state === 'error') {
+        return [
+            'no_speech_recognized', 'microphone_silent', 'audio_capture_failed',
+            'audio_stream_disconnected', 'asr_failed', 'delivery_timeout', 'delivery_failed',
+        ].includes(code) ? code : 'error';
+    }
+    return null;
+}
+
+export function normalizeLastSession(raw) {
+    if (!raw || typeof raw !== 'object')
+        return null;
+    const outcome = typeof raw.outcome === 'string' ? raw.outcome : '';
+    if (!Object.prototype.hasOwnProperty.call(OUTCOME_META, outcome))
+        return null;
+    return {
+        sessionId: Number.isInteger(raw.session_id) && raw.session_id >= 0 ? raw.session_id : 0,
+        outcome,
+        recordingMs: typeof raw.recording_ms === 'number' && Number.isFinite(raw.recording_ms) && raw.recording_ms >= 0
+            ? Math.min(raw.recording_ms, 3600000)
+            : 0,
+    };
+}
+
+export function formatLiveStatusIndicator(model) {
+    if (!model?.connected)
+        return {text: 'Not connected', tone: 'offline'};
+
+    const state = typeof model.state === 'string' ? model.state : 'idle';
+    const dur = formatDurationLabel(model.elapsedMs);
+    if (state === 'listening')
+        return {text: dur ? `Listening · ${dur}` : 'Listening…', tone: 'active'};
+    if (state === 'transcribing')
+        return {text: dur ? `Transcribing · ${dur}` : 'Transcribing…', tone: 'active'};
+
+    const terminalOutcome = mapStateAndDetailToOutcome(state, model.detail);
+    if (terminalOutcome) {
+        const meta = OUTCOME_META[terminalOutcome];
+        return {text: dur ? `${meta.label} · ${dur}` : meta.label, tone: meta.tone};
+    }
+
+    if (model.engineReady === false)
+        return {text: 'Starting speech engine…', tone: 'warning'};
+
+    if (model.lastSession && Object.prototype.hasOwnProperty.call(OUTCOME_META, model.lastSession.outcome)) {
+        const meta = OUTCOME_META[model.lastSession.outcome];
+        const lastDur = formatDurationLabel(model.lastSession.recordingMs);
+        return {text: `Ready · Last: ${lastDur ? `${meta.label} (${lastDur})` : meta.label}`, tone: 'ready'};
+    }
+    return {text: 'Ready', tone: 'ready'};
+}
+
+/**
+ * Event-driven, read-only local diagnostic socket client (`role: "diagnostic"`, `spectrum_bins: 0`).
+ * Never activates the microphone, reads text/titles, touches clipboard, runs subprocesses, or polls.
+ */
+export class LiveStatusClient {
+    constructor(options = {}) {
+        this._getSocketPath = options.getSocketPath ?? (() => resolveDiagnosticSocketPath(''));
+        this._onUpdate = options.onUpdate ?? (() => {});
+        this._destroyed = false;
+        this._connected = false;
+        this._connecting = false;
+        this._reconnectDelayMs = RECONNECT_MIN_MS;
+        this._reconnectId = 0;
+        this._listeningId = 0;
+        this._listeningStartUs = 0;
+        this._lastStatusSid = -1;
+        this._cancellable = null;
+        this._connection = null;
+        this._dataIn = null;
+        this._outStream = null;
+        this._encoder = new TextEncoder();
+        this._model = {connected: false, state: 'idle', detail: null, engineReady: true, elapsedMs: 0, sessionId: 0, lastSession: null};
+    }
+
+    start() {
+        if (!this._destroyed)
+            this._connectAsync();
+    }
+
+    reconnectNow() {
+        if (this._destroyed)
+            return;
+        this._disconnect(false);
+        this._reconnectDelayMs = RECONNECT_MIN_MS;
+        this._connectAsync();
+    }
+
+    destroy() {
+        this._destroyed = true;
+        this._stopListeningTick();
+        if (this._reconnectId) {
+            GLib.Source.remove(this._reconnectId);
+            this._reconnectId = 0;
+        }
+        this._disconnect(false);
+    }
+
+    _emit() {
+        if (!this._destroyed)
+            this._onUpdate(formatLiveStatusIndicator(this._model), {...this._model});
+    }
+
+    _stopListeningTick() {
+        if (this._listeningId) {
+            GLib.Source.remove(this._listeningId);
+            this._listeningId = 0;
+        }
+        this._listeningStartUs = 0;
+    }
+
+    _startListeningTick(initialMs) {
+        const base = typeof initialMs === 'number' && Number.isFinite(initialMs) && initialMs > 0 ? initialMs : 0;
+        this._listeningStartUs = GLib.get_monotonic_time() - Math.round(base * 1000);
+        if (this._listeningId)
+            return;
+        this._listeningId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LISTENING_TICK_MS, () => {
+            if (this._destroyed || !this._connected || this._model.state !== 'listening') {
+                this._listeningId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            this._model.elapsedMs = Math.round(Math.max(0, GLib.get_monotonic_time() - this._listeningStartUs) / 1000);
+            this._emit();
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    _scheduleReconnect() {
+        if (this._destroyed || this._connecting || this._connected)
+            return;
+        if (this._reconnectId)
+            GLib.Source.remove(this._reconnectId);
+        const delay = this._reconnectDelayMs;
+        this._reconnectDelayMs = Math.min(RECONNECT_MAX_MS, delay * 2);
+        this._reconnectId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+            this._reconnectId = 0;
+            this._connectAsync();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _connectAsync() {
+        if (this._destroyed || this._connecting || this._connected)
+            return;
+        const sockPath = this._getSocketPath();
+        if (!sockPath) {
+            this._disconnect(true);
+            return;
+        }
+        this._connecting = true;
+        const cancellable = new Gio.Cancellable();
+        this._cancellable = cancellable;
+        new Gio.SocketClient().connect_async(Gio.UnixSocketAddress.new(sockPath), cancellable, (src, res) => {
+            if (this._destroyed || cancellable !== this._cancellable)
+                return;
+            this._connecting = false;
+            try {
+                const conn = src.connect_finish(res);
+                this._connection = conn;
+                this._dataIn = new Gio.DataInputStream({base_stream: conn.get_input_stream()});
+                this._outStream = conn.get_output_stream();
+                this._connected = true;
+                this._reconnectDelayMs = RECONNECT_MIN_MS;
+                this._lastStatusSid = -1;
+                this._model.connected = true;
+                this._emit();
+
+                const handshake = `${JSON.stringify({
+                    op: 'subscribe',
+                    role: 'diagnostic',
+                    protocol_version: 1,
+                    capabilities: {},
+                    spectrum_bins: 0,
+                })}\n${JSON.stringify({op: 'status'})}\n`;
+                this._writeBytes(handshake);
+                this._readNextLine();
+            } catch {
+                this._disconnect(true);
+            }
+        });
+    }
+
+    _writeBytes(text) {
+        if (this._destroyed || !this._connected || !this._outStream)
+            return;
+        const cancellable = this._cancellable;
+        this._outStream.write_all_async(this._encoder.encode(text), GLib.PRIORITY_DEFAULT, cancellable, (stream, res) => {
+            if (this._destroyed || cancellable !== this._cancellable)
+                return;
+            try {
+                stream.write_all_finish(res);
+            } catch (e) {
+                if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    this._disconnect(true);
+            }
+        });
+    }
+
+    _readNextLine() {
+        if (this._destroyed || !this._connected || !this._dataIn)
+            return;
+        const cancellable = this._cancellable;
+        this._dataIn.read_line_async(GLib.PRIORITY_DEFAULT, cancellable, (stream, res) => {
+            if (this._destroyed || cancellable !== this._cancellable)
+                return;
+            try {
+                const [line] = stream.read_line_finish_utf8(res);
+                if (line === null) {
+                    this._disconnect(true);
+                    return;
+                }
+                if (line.length > 0 && line.length <= MAX_NDJSON_LINE_BYTES) {
+                    try {
+                        const msg = JSON.parse(line);
+                        if (msg && typeof msg === 'object')
+                            this._handleMessage(msg);
+                    } catch {
+                        // ignore malformed NDJSON lines silently
+                    }
+                }
+                this._readNextLine();
+            } catch (e) {
+                if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    this._disconnect(true);
+            }
+        });
+    }
+
+    _disconnect(scheduleReconnect) {
+        this._stopListeningTick();
+        this._connected = false;
+        this._connecting = false;
+        if (this._cancellable) {
+            try { this._cancellable.cancel(); } catch { /* ignore */ }
+            this._cancellable = null;
+        }
+        if (this._connection) {
+            try { this._connection.close(null); } catch { /* ignore */ }
+            this._connection = null;
+        }
+        this._dataIn = null;
+        this._outStream = null;
+        this._model.connected = false;
+        this._model.state = 'idle';
+        this._model.detail = null;
+        this._model.elapsedMs = 0;
+        this._model.lastSession = null;
+        if (!this._destroyed)
+            this._emit();
+        if (scheduleReconnect && !this._destroyed)
+            this._scheduleReconnect();
+    }
+
+    _handleMessage(msg) {
+        if (msg.ok === true && msg.status && typeof msg.status === 'object') {
+            const st = msg.status;
+            if (typeof st.engine_ready === 'boolean')
+                this._model.engineReady = st.engine_ready;
+            if (Number.isInteger(st.session_id) && st.session_id >= 0)
+                this._model.sessionId = st.session_id;
+            this._model.lastSession = normalizeLastSession(st.last_session);
+            this._model.state = typeof st.state === 'string' ? st.state : 'idle';
+            if (this._model.state === 'listening')
+                this._startListeningTick(this._model.elapsedMs);
+            else
+                this._stopListeningTick();
+            this._emit();
+            return;
+        }
+
+        if (msg.event === 'state') {
+            const prev = this._model.state;
+            const next = typeof msg.state === 'string' ? msg.state : 'idle';
+            const sid = Number.isInteger(msg.session_id) && msg.session_id >= 0 ? msg.session_id : this._model.sessionId;
+            const elapsedMs = typeof msg.elapsed_ms === 'number' && Number.isFinite(msg.elapsed_ms) && msg.elapsed_ms >= 0
+                ? Math.min(msg.elapsed_ms, 3600000)
+                : 0;
+            if (typeof msg.engine_ready === 'boolean')
+                this._model.engineReady = msg.engine_ready;
+            this._model.sessionId = sid;
+            this._model.state = next;
+            this._model.detail = typeof msg.detail === 'string' ? msg.detail : null;
+            this._model.elapsedMs = elapsedMs;
+            if (next === 'listening')
+                this._startListeningTick(elapsedMs);
+            else
+                this._stopListeningTick();
+
+            const outcome = mapStateAndDetailToOutcome(next, this._model.detail);
+            if (outcome) {
+                this._model.lastSession = {sessionId: sid, outcome, recordingMs: elapsedMs};
+            } else if (next === 'idle' && prev !== 'idle' && sid > 0 && sid !== this._lastStatusSid) {
+                this._lastStatusSid = sid;
+                this._writeBytes(`${JSON.stringify({op: 'status'})}\n`);
+            }
+            this._emit();
+            return;
+        }
+
+        if (msg.event === 'health' && typeof msg.engine_ready === 'boolean') {
+            this._model.engineReady = msg.engine_ready;
+            this._emit();
+        }
+    }
 }
 
 /**
@@ -624,7 +1009,24 @@ export default class InkwispPreferences extends ExtensionPreferences {
             icon_name: 'preferences-system-symbolic',
         });
 
-        // ── Identity Header ─────────────────────────────────────────────────
+        // ── Identity Header + Compact Live Local Status Indicator ──────────
+        const display = Gdk.Display.get_default();
+        if (display) {
+            const cssProvider = new Gtk.CssProvider();
+            if (typeof cssProvider.load_from_string === 'function')
+                cssProvider.load_from_string(LIVE_STATUS_CSS);
+            else
+                cssProvider.load_from_data(LIVE_STATUS_CSS, -1);
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                cssProvider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            );
+            cleanups.push(() => {
+                Gtk.StyleContext.remove_provider_for_display(display, cssProvider);
+            });
+        }
+
         const headerGroup = new Adw.PreferencesGroup();
         const brandBox = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
@@ -642,14 +1044,50 @@ export default class InkwispPreferences extends ExtensionPreferences {
         titleLabel.add_css_class('title-2');
         brandBox.append(titleLabel);
 
-        const subtitleLabel = new Gtk.Label({
-            label: 'Offline speech-to-text dock for GNOME',
+        const statusPill = new Gtk.Box({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            spacing: 8,
             halign: Gtk.Align.CENTER,
-            wrap: true,
-            justify: Gtk.Justification.CENTER,
+            valign: Gtk.Align.CENTER,
+            tooltip_text: 'Live read-only status from the local Inkwisp daemon.',
         });
-        subtitleLabel.add_css_class('dim-label');
-        brandBox.append(subtitleLabel);
+        statusPill.add_css_class('inkwisp-status-pill');
+
+        const statusDot = new Gtk.Box({
+            valign: Gtk.Align.CENTER,
+        });
+        statusDot.add_css_class('inkwisp-status-dot');
+        statusDot.add_css_class('status-offline');
+
+        const statusLabel = new Gtk.Label({
+            label: 'Not connected',
+            halign: Gtk.Align.CENTER,
+            ellipsize: Pango.EllipsizeMode.END,
+            max_width_chars: 52,
+        });
+        statusLabel.add_css_class('caption');
+        statusLabel.add_css_class('dim-label');
+
+        statusPill.append(statusDot);
+        statusPill.append(statusLabel);
+        brandBox.append(statusPill);
+
+        const applyStatusView = view => {
+            statusLabel.set_label(view.text);
+            for (const cls of STATUS_DOT_TONES)
+                statusDot.remove_css_class(cls);
+            statusDot.add_css_class(`status-${view.tone}`);
+            if (view.tone === 'offline')
+                statusLabel.add_css_class('dim-label');
+            else
+                statusLabel.remove_css_class('dim-label');
+        };
+
+        const liveStatusClient = new LiveStatusClient({
+            getSocketPath: () => resolveDiagnosticSocketPath(settings.get_string('socket-path')),
+            onUpdate: applyStatusView,
+        });
+        cleanups.push(() => liveStatusClient.destroy());
 
         headerGroup.add(brandBox);
         page.add(headerGroup);
@@ -766,7 +1204,7 @@ export default class InkwispPreferences extends ExtensionPreferences {
 
         const idleRow = new Adw.ComboRow({
             title: 'When idle',
-            subtitle: 'Show the subtle bottom notch or hide until active.',
+            subtitle: 'Hide completely until active, or show a subtle bottom notch.',
         });
         _bindStringComboRow(settings, 'idle-visibility', idleRow, IDLE_VISIBILITY_OPTIONS, cleanups);
         dockGroup.add(idleRow);
@@ -857,7 +1295,10 @@ export default class InkwispPreferences extends ExtensionPreferences {
             showToast(check.value ? 'Custom socket path saved' : 'Using default runtime socket path');
         });
 
-        const socketSigId = settings.connect('changed::socket-path', syncSocketUi);
+        const socketSigId = settings.connect('changed::socket-path', () => {
+            syncSocketUi();
+            liveStatusClient.reconnectNow();
+        });
         cleanups.push(() => {
             socketRow.disconnect(socketApplyId);
             settings.disconnect(socketSigId);
@@ -905,5 +1346,7 @@ export default class InkwispPreferences extends ExtensionPreferences {
             return false;
         });
         window.connect('destroy', runCleanups);
+
+        liveStatusClient.start();
     }
 }
