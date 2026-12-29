@@ -47,6 +47,21 @@ const ALLOWED_ACTION_MODES =
     Shell.ActionMode.OVERVIEW |
     Shell.ActionMode.POPUP;
 
+const CHORD_MODIFIER_POLL_MS = 20;
+const SUPER_MODIFIER_MASK =
+    (Clutter.ModifierType.SUPER_MASK ?? 0) | (Clutter.ModifierType.MOD4_MASK ?? 0);
+
+function areChordModifiersHeld() {
+    try {
+        const [, , mods] = global.get_pointer();
+        const hasShift = (mods & Clutter.ModifierType.SHIFT_MASK) !== 0;
+        const hasSuper = (mods & SUPER_MODIFIER_MASK) !== 0;
+        return hasShift && hasSuper;
+    } catch {
+        return true;
+    }
+}
+
 const COPILOT_KEY_FLAGS =
     Meta.KeyBindingFlags.IGNORE_AUTOREPEAT |
     Meta.KeyBindingFlags.TRIGGER_RELEASE;
@@ -120,6 +135,7 @@ export class CopilotController {
         this._activatedSigId = 0;
         this._deactivatedSigId = 0;
         this._stageReleaseSigId = 0;
+        this._modifierWatchId = 0;
         this._shieldLockedSigId = 0;
         this._sessionModeSigId = 0;
         this._seatDeviceRemovedSigId = 0;
@@ -129,6 +145,7 @@ export class CopilotController {
         this._activeAction = 0;
         this._activeDevice = null;
         this._activeHardwareKeycode = 0;
+        this._activeIsChord = false;
 
         this._machine = new CopilotStateMachine({
             ...this._resolveTiming(),
@@ -437,6 +454,7 @@ export class CopilotController {
         this._activeAction = action;
         this._activeDevice = device ?? null;
         this._activeHardwareKeycode = entry.hardwareKeycode;
+        this._activeIsChord = entry.kind.startsWith('chord_');
 
         const transitioned = this._machine.onKeyDown(GLib.get_monotonic_time() / 1000);
         if (transitioned || this._machine.isKeyDown)
@@ -456,25 +474,51 @@ export class CopilotController {
      * Reversed-release safety guard:
      * If firmware or the user releases Super/Shift BEFORE F23, XKB shifts <FK23>
      * back to level 0 (XF86TouchpadOff) so Mutter does not emit `accelerator-deactivated`.
-     * Attaching ONLY while Copilot is physically down catches that exact orphaned
-     * hardware keycode release (201 or 591) with zero monitoring of normal typing.
+     *
+     * Two complementary active-hold-only guards (zero monitoring when idle):
+     * 1. Stage `captured-event` catches & swallows orphaned keycode 201/591 release
+     *    whenever GNOME Shell stage has focus (Overview, popups, desktop).
+     * 2. For `<Super><Shift>` chords while a Wayland client window has focus (where
+     *    stage `captured-event` does not see client key releases), a 20ms modifier
+     *    mask check via `global.get_pointer()[2]` detects the instant Super or Shift
+     *    drops, guaranteeing clean release with zero keylogging or idle polling.
      */
     _attachHeldReleaseGuard() {
-        if (this._stageReleaseSigId || !global.stage || !this._activeHardwareKeycode)
-            return;
+        if (!this._stageReleaseSigId && global.stage && this._activeHardwareKeycode) {
+            this._stageReleaseSigId = global.stage.connect('captured-event', (_stage, event) => {
+                if (event.type() !== Clutter.EventType.KEY_RELEASE)
+                    return Clutter.EVENT_PROPAGATE;
+                if (event.get_key_code() !== this._activeHardwareKeycode)
+                    return Clutter.EVENT_PROPAGATE;
 
-        this._stageReleaseSigId = global.stage.connect('captured-event', (_stage, event) => {
-            if (event.type() !== Clutter.EventType.KEY_RELEASE)
-                return Clutter.EVENT_PROPAGATE;
-            if (event.get_key_code() !== this._activeHardwareKeycode)
-                return Clutter.EVENT_PROPAGATE;
+                this._disconnectHeldReleaseGuard();
+                this._clearActivePress();
+                this._machine.onKeyUp(GLib.get_monotonic_time() / 1000);
+                // Swallow the orphaned F23/Assistant release so XF86TouchpadOff never leaks
+                return Clutter.EVENT_STOP;
+            });
+        }
 
-            this._disconnectHeldReleaseGuard();
-            this._clearActivePress();
-            this._machine.onKeyUp(GLib.get_monotonic_time() / 1000);
-            // Swallow the orphaned F23/Assistant release so XF86TouchpadOff never leaks
-            return Clutter.EVENT_STOP;
-        });
+        if (this._activeIsChord && !this._modifierWatchId) {
+            this._modifierWatchId = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                CHORD_MODIFIER_POLL_MS,
+                () => {
+                    if (!this._enabled || !this._machine.isKeyDown || !this._activeIsChord) {
+                        this._modifierWatchId = 0;
+                        return GLib.SOURCE_REMOVE;
+                    }
+                    if (!areChordModifiersHeld()) {
+                        this._modifierWatchId = 0;
+                        this._disconnectHeldReleaseGuard();
+                        this._clearActivePress();
+                        this._machine.onKeyUp(GLib.get_monotonic_time() / 1000);
+                        return GLib.SOURCE_REMOVE;
+                    }
+                    return GLib.SOURCE_CONTINUE;
+                }
+            );
+        }
     }
 
     _disconnectHeldReleaseGuard() {
@@ -482,12 +526,17 @@ export class CopilotController {
             global.stage.disconnect(this._stageReleaseSigId);
             this._stageReleaseSigId = 0;
         }
+        if (this._modifierWatchId) {
+            GLib.Source.remove(this._modifierWatchId);
+            this._modifierWatchId = 0;
+        }
     }
 
     _clearActivePress() {
         this._activeAction = 0;
         this._activeDevice = null;
         this._activeHardwareKeycode = 0;
+        this._activeIsChord = false;
     }
 }
 
