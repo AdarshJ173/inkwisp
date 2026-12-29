@@ -63,7 +63,7 @@ def query_gpu_snapshot() -> dict[str, Any] | None:
         proc = subprocess.run(
             [
                 "nvidia-smi",
-                "--query-gpu=name,memory.total,memory.used,pstate,driver_version",
+                "--query-gpu=name,memory.total,memory.used,pstate,temperature.gpu,utilization.gpu,driver_version",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
@@ -78,7 +78,9 @@ def query_gpu_snapshot() -> dict[str, Any] | None:
             "memory_total_mib": int(parts[1]),
             "memory_used_mib": int(parts[2]),
             "pstate": parts[3],
-            "driver_version": parts[4],
+            "temperature_c": int(parts[4]) if parts[4].isdigit() else None,
+            "utilization_pct": int(parts[5]) if parts[5].isdigit() else None,
+            "driver_version": parts[6],
         }
     except Exception:
         return None
@@ -214,6 +216,15 @@ if cfg.get("path"):
 load_kwargs["sess_options"] = sess_opts
 
 model = onnx_asr.load_model(cfg["model"], **load_kwargs)
+active_providers = []
+try:
+    inner = getattr(model, "asr", model)
+    for attr in dir(inner):
+        obj = getattr(inner, attr, None)
+        if hasattr(obj, "get_providers") and callable(obj.get_providers):
+            active_providers.append({attr: obj.get_providers()})
+except Exception:
+    pass
 vad = None
 vad_model = None
 if cfg.get("vad"):
@@ -229,7 +240,9 @@ ready_msg = {
     "load_ms": round(load_ms, 2),
     "model": cfg["model"],
     "quantization": cfg.get("quantization"),
-    "providers": cfg.get("providers") or ["CPUExecutionProvider"],
+    "requested_providers": cfg.get("providers") or ["CPUExecutionProvider"],
+    "active_session_providers": active_providers,
+    "available_ort_providers": ort.get_available_providers(),
     "vad": cfg.get("vad"),
     "threads": cfg.get("threads"),
 }
@@ -336,6 +349,8 @@ def run_persistent_worker(
             continue
         obj = json.loads(line_s)
         if obj.get("event") == "ready" or obj.get("ready") is True:
+            if obj.get("ok") is False:
+                raise RuntimeError(f"Worker startup failed: {obj}")
             ready_payload = obj
             break
 
@@ -450,7 +465,7 @@ def run_persistent_worker(
 
     # Graceful shutdown
     try:
-        proc.stdin.write(json.dumps({"cmd": "shutdown", "op": "shutdown"}) + "\n")
+        proc.stdin.write(json.dumps({"id": req_counter, "cmd": "shutdown", "op": "shutdown"}) + "\n")
         proc.stdin.flush()
         proc.stdin.close()
     except OSError:
