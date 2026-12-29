@@ -44,7 +44,9 @@ export default class InkwispDockExtension extends Extension {
 
         this._frameTimerId = 0;
         this._frameIntervalMs = 0;
-        this._escapeHandlerId = 0;
+        this._escapeAction = Meta.KeyBindingAction.NONE;
+        this._escapeBindingName = '';
+        this._escapeActivatedId = 0;
         this._keybindingRegistered = false;
         this._copilotController = null;
 
@@ -511,16 +513,35 @@ export default class InkwispDockExtension extends Extension {
 
     _syncEscapeGuard() {
         if (this._state?.state === 'listening') {
-            if (!this._escapeHandlerId && global.stage) {
-                this._escapeHandlerId = global.stage.connect('captured-event', (_stage, event) => {
-                    if (event.type() === Clutter.EventType.KEY_PRESS &&
-                        event.get_key_symbol() === Clutter.KEY_Escape) {
-                        this._copilotController?.cancel?.('escape');
-                        this._bridge?.sendCancel('user_cancel', 'escape');
-                        return Clutter.EVENT_STOP;
-                    }
-                    return Clutter.EVENT_PROPAGATE;
-                });
+            if (this._escapeAction === Meta.KeyBindingAction.NONE && global.display) {
+                let action = Meta.KeyBindingAction.NONE;
+                try {
+                    action = global.display.grab_accelerator(
+                        'Escape',
+                        Meta.KeyBindingFlags.IGNORE_AUTOREPEAT
+                    );
+                } catch {
+                    action = Meta.KeyBindingAction.NONE;
+                }
+                if (action !== Meta.KeyBindingAction.NONE) {
+                    const bindingName = Meta.external_binding_name_for_action(action);
+                    Main.wm.allowKeybinding(
+                        bindingName,
+                        Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP
+                    );
+                    this._escapeAction = action;
+                    this._escapeBindingName = bindingName;
+                    this._escapeActivatedId = global.display.connect(
+                        'accelerator-activated',
+                        (_display, activatedAction) => {
+                            if (activatedAction === this._escapeAction &&
+                                this._state?.state === 'listening') {
+                                this._copilotController?.cancel?.('escape');
+                                this._bridge?.sendCancel('user_cancel', 'escape');
+                            }
+                        }
+                    );
+                }
             }
         } else {
             this._disconnectEscapeGuard();
@@ -528,9 +549,29 @@ export default class InkwispDockExtension extends Extension {
     }
 
     _disconnectEscapeGuard() {
-        if (this._escapeHandlerId && global.stage) {
-            global.stage.disconnect(this._escapeHandlerId);
-            this._escapeHandlerId = 0;
+        if (this._escapeActivatedId && global.display) {
+            try {
+                global.display.disconnect(this._escapeActivatedId);
+            } catch {
+                // ignore
+            }
+            this._escapeActivatedId = 0;
+        }
+        if (this._escapeBindingName) {
+            try {
+                Main.wm.allowKeybinding(this._escapeBindingName, Shell.ActionMode.NONE);
+            } catch {
+                // ignore
+            }
+            this._escapeBindingName = '';
+        }
+        if (this._escapeAction !== Meta.KeyBindingAction.NONE && global.display) {
+            try {
+                global.display.ungrab_accelerator(this._escapeAction);
+            } catch {
+                // ignore
+            }
+            this._escapeAction = Meta.KeyBindingAction.NONE;
         }
     }
 
