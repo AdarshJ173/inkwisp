@@ -252,17 +252,25 @@ install_engine_venv() {
     INKWISP_ENGINE_VENV="$VENV_DIR" "${ENGINE_SRC_DIR}/scripts/install_env.sh" "${env_args[@]}"
   elif [[ -f "${ENGINE_SRC_DIR}/pyproject.toml" ]]; then
     log "Provisioning private Python engine venv at ${VENV_DIR}..."
-    local pkg_spec="$ENGINE_SRC_DIR"
+    local pkg_spec="${ENGINE_SRC_DIR}[cpu]"
     [[ "$USE_CUDA" == "1" ]] && pkg_spec="${ENGINE_SRC_DIR}[cuda]"
     if command -v uv >/dev/null 2>&1; then
-      uv venv --allow-existing "$VENV_DIR"
+      uv venv --python 3.12 --allow-existing "$VENV_DIR"
       uv pip install --python "${VENV_DIR}/bin/python" --no-cache "$pkg_spec"
-    elif command -v python3 >/dev/null 2>&1; then
-      python3 -m venv "$VENV_DIR"
-      "${VENV_DIR}/bin/pip" install --no-cache-dir "$pkg_spec"
     else
-      echo "ERROR: Neither uv nor python3 is available to create ${VENV_DIR}." >&2
-      exit 1
+      local py_bin=""
+      for candidate in python3.12 python3.13 python3.11 python3; do
+        if command -v "$candidate" >/dev/null 2>&1; then
+          py_bin="$candidate"
+          break
+        fi
+      done
+      if [[ -z "$py_bin" ]]; then
+        echo "ERROR: Neither uv nor Python 3.11-3.13 is available to create ${VENV_DIR}." >&2
+        exit 1
+      fi
+      "$py_bin" -m venv "$VENV_DIR"
+      "${VENV_DIR}/bin/pip" install --no-cache-dir "$pkg_spec"
     fi
   else
     echo "ERROR: Engine source at ${ENGINE_SRC_DIR} lacks scripts/install_env.sh and pyproject.toml." >&2
