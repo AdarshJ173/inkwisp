@@ -1,6 +1,6 @@
-# Voxrail
+# Inkwisp
 
-Voxrail (`voxrail`) is an offline speech-to-text native bottom dock application for Linux.
+Inkwisp (`inkwisp`) is an offline speech-to-text native bottom dock application for Linux.
 
 ## Status
 
