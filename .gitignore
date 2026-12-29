@@ -25,6 +25,7 @@ compile_commands.json
 *.rpm
 *.flatpak
 *.snap
+gschemas.compiled
 
 # Language toolchains, caches, and virtual environments
 __pycache__/
@@ -89,6 +90,7 @@ secrets.*
 *.private
 *.local
 *.local.*
+!/dock/gnome-extension/voxrail-dock@voxrail.local/
 *.user
 
 # Logs, local state, and temporary files
@@ -107,7 +109,7 @@ secrets.*
 *.pid
 *.sock
 *.core
-core.*
+core.[0-9]*
 .gdb_history
 
 # Editor, IDE, and OS artifacts
