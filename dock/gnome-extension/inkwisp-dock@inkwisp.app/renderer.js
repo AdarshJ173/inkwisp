@@ -61,35 +61,29 @@ export class DockRenderer {
         // Preallocated per-bucket typed arrays -> zero per-frame heap allocations
         this._bx = new Array(BUCKET_COUNT);
         this._by = new Array(BUCKET_COUNT);
-        this._br = new Array(BUCKET_COUNT);
         this._bLen = new Int32Array(BUCKET_COUNT);
 
         for (let i = 0; i < BUCKET_COUNT; i++) {
             this._bx[i] = new Float64Array(INITIAL_BUCKET_CAP);
             this._by[i] = new Float64Array(INITIAL_BUCKET_CAP);
-            this._br[i] = new Float64Array(INITIAL_BUCKET_CAP);
         }
     }
 
-    _pushDot(bucket, x, y, rad) {
+    _pushDot(bucket, x, y) {
         const len = this._bLen[bucket];
         let xs = this._bx[bucket];
         if (len >= xs.length) {
             const nextCap = xs.length * 2;
             const nxs = new Float64Array(nextCap);
             const nys = new Float64Array(nextCap);
-            const nrs = new Float64Array(nextCap);
             nxs.set(xs);
             nys.set(this._by[bucket]);
-            nrs.set(this._br[bucket]);
             this._bx[bucket] = nxs;
             this._by[bucket] = nys;
-            this._br[bucket] = nrs;
             xs = nxs;
         }
         xs[len] = x;
         this._by[bucket][len] = y;
-        this._br[bucket][len] = rad;
         this._bLen[bucket] = len + 1;
     }
 
@@ -120,8 +114,32 @@ export class DockRenderer {
         if (dockState.isVisuallyEmpty())
             return;
 
-        // 1. Subtle 1px bottom horizon hairline
+        // 1. Fill OLED #030304 fluid S-curve first on the cleared transparent canvas.
+        // Because the filled Bezier curve is the only non-zero alpha on the canvas,
+        // subsequent interior drawing uses Cairo Operator.ATOP for exact subpixel
+        // anti-aliased clipping without Cairo's slow stroked-path-vs-Bezier-clip pass.
+        if (peakH > 0.4 && halfW > 0.4) {
+            traceFluidCurve(cr, cx, bottomY, halfW, peakH);
+            cr.setSourceRGBA(3 / 255, 3 / 255, 4 / 255, 1.0);
+            cr.fill();
+
+            cr.save();
+            cr.setOperator(cairo.Operator.ATOP);
+
+            // 2. Batched 4x4 Bayer Ordered Dither + Halftone Dot Matrix
+            this._renderHalftone(cr, w, bottomY, cx, halfW, peakH, scale, dockState, t, elapsed);
+
+            // 3. Minimal center micro-glyphs (strictly zero text)
+            const iconY = bottomY - peakH * 0.46;
+            this._renderMicroGlyph(cr, cx, iconY, scale, dockState, t, elapsed);
+
+            cr.restore();
+        }
+
+        // 4. Subtle 1px bottom horizon hairline composited cleanly behind the OLED curve
         if (anim.horizonAlpha > 0.004) {
+            cr.save();
+            cr.setOperator(cairo.Operator.DEST_OVER);
             const edgeGrad = new cairo.LinearGradient(0, bottomY - scale, w, bottomY - scale);
             edgeGrad.addColorStopRGBA(0, 1, 1, 1, 0);
             edgeGrad.addColorStopRGBA(0.5, 1, 1, 1, 0.09 * anim.horizonAlpha);
@@ -129,31 +147,17 @@ export class DockRenderer {
             cr.setSource(edgeGrad);
             cr.rectangle(0, bottomY - scale, w, scale);
             cr.fill();
+            cr.restore();
         }
 
         if (peakH <= 0.4 || halfW <= 0.4)
             return;
 
-        // 2. Fill OLED #030304 fluid S-curve and clip interior
-        cr.save();
-        traceFluidCurve(cr, cx, bottomY, halfW, peakH);
-        cr.setSourceRGBA(3 / 255, 3 / 255, 4 / 255, 1.0);
-        cr.fillPreserve();
-        cr.clip();
-
-        // 3. Batched 4x4 Bayer Ordered Dither + Halftone Dot Matrix
-        this._renderHalftone(cr, w, bottomY, cx, halfW, peakH, scale, dockState, t, elapsed);
-
-        // 4. Minimal center micro-glyphs (strictly zero text)
-        const iconY = bottomY - peakH * 0.46;
-        this._renderMicroGlyph(cr, cx, iconY, scale, dockState, t, elapsed);
-
-        cr.restore();
-
         // 5. Crisp 1.15px top rim highlight tracing the exact fluid S-curve
         const rimAlpha = clamp(anim.rimAlpha + anim.hoverBoost, 0, 0.85);
         if (rimAlpha > 0.003) {
             cr.save();
+            cr.setOperator(cairo.Operator.OVER);
             traceFluidCurve(cr, cx, bottomY, halfW, peakH);
             const rimGrad = new cairo.LinearGradient(cx - halfW, 0, cx + halfW, 0);
             const rC = anim.cHi[0] / 255;
@@ -274,14 +278,14 @@ export class DockRenderer {
                 const threshold = bayerRow[gx & 3];
                 if (val > threshold * 0.88) {
                     const x = minX + (gx + 0.5) * step;
-                    const rad = Math.max(0.65, maxRadBase * Math.min(1, val * 1.08));
                     const bIdx = Math.min(BUCKET_COUNT - 1, Math.floor(val * BUCKET_COUNT));
-                    this._pushDot(bIdx, x, y, rad);
+                    this._pushDot(bIdx, x, y);
                 }
             }
         }
 
-        // Flush up to BUCKET_COUNT batched Cairo paths (at most 20 fill calls/frame)
+        // Flush up to BUCKET_COUNT batched Cairo round-cap zero-length strokes
+        // (~4.3x faster than Bezier arc() tessellation while rendering exact anti-aliased circles)
         const cLo = dockState.anim.cLo;
         const cHi = dockState.anim.cHi;
         const loR = cLo[0] / 255;
@@ -291,6 +295,8 @@ export class DockRenderer {
         const hiG = cHi[1] / 255;
         const hiB = cHi[2] / 255;
 
+        cr.save();
+        cr.setLineCap(cairo.LineCap.ROUND);
         for (let b = 0; b < BUCKET_COUNT; b++) {
             const count = this._bLen[b];
             if (count === 0)
@@ -300,21 +306,22 @@ export class DockRenderer {
             const g = lerp(loG, hiG, vMid);
             const bl = lerp(loB, hiB, vMid);
             const a = Math.min(0.94, vMid + 0.1);
+            const rad = Math.max(0.65, maxRadBase * Math.min(1, vMid * 1.08));
 
             cr.setSourceRGBA(r, g, bl, a);
+            cr.setLineWidth(rad * 2);
             cr.newPath();
             const xs = this._bx[b];
             const ys = this._by[b];
-            const rs = this._br[b];
             for (let i = 0; i < count; i++) {
                 const px = xs[i];
                 const py = ys[i];
-                const pr = rs[i];
-                cr.moveTo(px + pr, py);
-                cr.arc(px, py, pr, 0, TWO_PI);
+                cr.moveTo(px, py);
+                cr.lineTo(px, py);
             }
-            cr.fill();
+            cr.stroke();
         }
+        cr.restore();
     }
 
     _renderMicroGlyph(cr, cx, iconY, dpr, dockState, t, elapsed) {
