@@ -317,19 +317,34 @@ impl Config {
             .or_else(|| env_dir("INKWISP_CONFIG"))
             .unwrap_or_else(|| paths.config_file());
 
-        if !path.exists() {
-            return Ok((Self::default(), path));
+        let mut cfg = if !path.exists() {
+            Self::default()
+        } else {
+            let content = fs::read_to_string(&path).map_err(|source| ConfigError::Read {
+                path: path.clone(),
+                source,
+            })?;
+            toml::from_str(&content).map_err(|source| ConfigError::Parse {
+                path: path.clone(),
+                source,
+            })?
+        };
+
+        // Allow runtime device/quantization/language/mode overrides via env without rewiring.
+        if let Some(dev) = env_nonempty("INKWISP_DEVICE") {
+            cfg.engine.device = dev;
+        }
+        if let Some(q) = env_nonempty("INKWISP_QUANTIZATION") {
+            cfg.engine.quantization = q;
+        }
+        if let Some(lang) = env_nonempty("INKWISP_LANGUAGE") {
+            cfg.engine.language = lang;
+        }
+        if let Some(mode) = env_nonempty("INKWISP_MODE") {
+            cfg.engine.mode = mode;
         }
 
-        let content = fs::read_to_string(&path).map_err(|source| ConfigError::Read {
-            path: path.clone(),
-            source,
-        })?;
-        let parsed: Self = toml::from_str(&content).map_err(|source| ConfigError::Parse {
-            path: path.clone(),
-            source,
-        })?;
-        Ok((parsed, path))
+        Ok((cfg, path))
     }
 
     /// Resolve the private control socket path with strict precedence:
