@@ -1,6 +1,6 @@
 # Native ASR Smoke Measurements (`transcribe.cpp` v0.6.0 + Cohere Transcribe 2.0 Nano GGUF)
 
-Recorded on an isolated benchmark slot coordinated with `benchmark_engineer` (zero overlapping CPU/GPU inference or compilation load).
+Recorded on an isolated benchmark slot with zero overlapping CPU/GPU inference or compilation load.
 
 ## Pinned Provenance
 
