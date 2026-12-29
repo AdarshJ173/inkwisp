@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "project": "inkwisp-native",
+  "engine": {
+    "name": "transcribe.cpp",
+    "repo": "https://github.com/handy-computer/transcribe.cpp",
+    "version": "0.6.0",
+    "tag": "v0.6.0",
+    "commit": "fcdf11ce393741db1bf7a84c9d3b6d74c6684866",
+    "tarball_sha256": "2549f11a50447b95db742844b0c1f7c9eb4a9fa9408aa23ff800e34aa7a1a8a2",
+    "license": "MIT",
+    "third_party_licenses": {
+      "ggml": "MIT",
+      "miniz": "MIT",
+      "silero_vad": "MIT"
+    }
+  },
+  "model": {
+    "key": "cohere-transcribe-2.0-nano",
+    "base_model_id": "CohereLabs/cohere-transcribe-2.0-nano",
+    "base_model_revision": "f99c59783033a47d6258fc658ed64b6e5be9c2de",
+    "gguf_repo": "handy-computer/cohere-transcribe-2.0-nano-gguf",
+    "gguf_revision": "e964315c3683c5c767418452ccce0819f455ac11",
+    "license": "Apache-2.0",
+    "architecture": "cohere_v2",
+    "sample_rate": 16000,
+    "channels": 1,
+    "hard_max_segment_s": 35.0,
+    "min_audio_s": 0.1,
+    "languages": [
+      "ar",
+      "de",
+      "el",
+      "en",
+      "es",
+      "fr",
+      "it",
+      "ja",
+      "ko",
+      "nl",
+      "pl",
+      "pt",
+      "vi",
+      "zh"
+    ],
+    "modes": [
+      "clean",
+      "verbatim"
+    ],
+    "default_quantization": "q8_0",
+    "variants": {
+      "q8_0": {
+        "filename": "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        "size_bytes": 527797280,
+        "sha256": "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+        "aliases": ["q8", "q8_0", "int8", "auto"]
+      },
+      "q4_k_m": {
+        "filename": "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+        "size_bytes": 334728224,
+        "sha256": "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+        "aliases": ["q4", "q4_k_m", "int4"]
+      },
+      "f16": {
+        "filename": "cohere-transcribe-2.0-nano-F16.gguf",
+        "size_bytes": 941902880,
+        "sha256": "05349ae07c7278173f733ee443a6f8e094e13ed2172c63ff4ec7e652696011aa",
+        "aliases": ["f16", "fp16"]
+      },
+      "bf16": {
+        "filename": "cohere-transcribe-2.0-nano-BF16.gguf",
+        "size_bytes": 941902880,
+        "sha256": "990033e5cfc4c819748a7e639e7febd901fa07e29708828a89d638411eb814c8",
+        "aliases": ["bf16"]
+      }
+    }
+  }
+}
