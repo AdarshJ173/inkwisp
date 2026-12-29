@@ -49,11 +49,13 @@ impl Default for Config {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
-    /// Explicit override command/binary for `inkwisp-engine`.
+    /// Worker backend selection: "onnx" (default), "native", or "auto".
+    pub backend: String,
+    /// Explicit override command/binary for the ASR worker.
     pub command: Option<String>,
-    /// Execution device: "cpu" or "cuda".
+    /// Execution device: "cpu", "cuda", "hybrid", "vulkan", "vulkan:dgpu", "vulkan:igpu", "auto", etc.
     pub device: String,
-    /// Quantization: "int8", "fp16", or "fp32".
+    /// Quantization variant: "int8", "fp16", "q8_0", "q4_k_m", "bf16", "auto", etc.
     pub quantization: String,
     /// Explicit ISO language code (e.g. "en") or "auto".
     pub language: String,
@@ -76,6 +78,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
+            backend: "onnx".to_string(),
             command: None,
             device: "cpu".to_string(),
             quantization: "int8".to_string(),
@@ -330,21 +333,49 @@ impl Config {
             })?
         };
 
-        // Allow runtime device/quantization/language/mode overrides via env without rewiring.
-        if let Some(dev) = env_nonempty("INKWISP_DEVICE") {
+        // Allow runtime backend/binary/device/quantization/language/mode overrides via env without rewiring.
+        if let Some(bin) = env_nonempty("INKWISP_ENGINE_BIN").or_else(|| env_nonempty("INKWISP_ENGINE_CMD")) {
+            cfg.engine.command = Some(bin);
+        }
+        if let Some(b) = env_nonempty("INKWISP_ENGINE_BACKEND") {
+            cfg.engine.backend = b;
+        }
+        if let Some(dev) = env_nonempty("INKWISP_ENGINE_DEVICE").or_else(|| env_nonempty("INKWISP_DEVICE")) {
             cfg.engine.device = dev;
         }
-        if let Some(q) = env_nonempty("INKWISP_QUANTIZATION") {
+        if let Some(q) = env_nonempty("INKWISP_ENGINE_QUANTIZATION").or_else(|| env_nonempty("INKWISP_QUANTIZATION")) {
             cfg.engine.quantization = q;
         }
-        if let Some(lang) = env_nonempty("INKWISP_LANGUAGE") {
+        if let Some(lang) = env_nonempty("INKWISP_ENGINE_LANGUAGE").or_else(|| env_nonempty("INKWISP_LANGUAGE")) {
             cfg.engine.language = lang;
         }
-        if let Some(mode) = env_nonempty("INKWISP_MODE") {
+        if let Some(mode) = env_nonempty("INKWISP_ENGINE_MODE").or_else(|| env_nonempty("INKWISP_MODE")) {
             cfg.engine.mode = mode;
         }
 
         Ok((cfg, path))
+    }
+
+    /// Apply explicit CLI overrides (highest precedence over config.toml and env).
+    pub fn apply_cli_engine_overrides(
+        &mut self,
+        backend: Option<String>,
+        engine_bin: Option<PathBuf>,
+        device: Option<String>,
+        quantization: Option<String>,
+    ) {
+        if let Some(b) = backend {
+            self.engine.backend = b;
+        }
+        if let Some(p) = engine_bin {
+            self.engine.command = Some(p.to_string_lossy().to_string());
+        }
+        if let Some(d) = device {
+            self.engine.device = d;
+        }
+        if let Some(q) = quantization {
+            self.engine.quantization = q;
+        }
     }
 
     /// Resolve the private control socket path with strict precedence:
@@ -375,37 +406,64 @@ impl Config {
             .unwrap_or_else(|| XdgPaths::resolve().lock_file())
     }
 
-    /// Discover the ASR engine worker binary using the canonical search order:
-    /// `INKWISP_ENGINE_BIN` -> `INKWISP_ENGINE_CMD` -> `config.toml` ->
-    /// `$XDG_DATA_HOME/inkwisp/venv/bin/inkwisp-engine` ->
-    /// `$XDG_DATA_HOME/inkwisp/engine-venv/bin/inkwisp-engine` ->
-    /// `$XDG_CACHE_HOME/inkwisp/venv/bin/inkwisp-engine` -> `PATH`.
+    /// Discover the ASR engine worker binary using explicit overrides first,
+    /// then backend-specific XDG auto-discovery (`native`, `onnx`, or `auto`).
     pub fn resolve_engine_bin(&self) -> Option<PathBuf> {
+        if let Some(ref cmd) = self.engine.command {
+            if !cmd.trim().is_empty() {
+                return Some(PathBuf::from(cmd));
+            }
+        }
         if let Some(bin) = env_nonempty("INKWISP_ENGINE_BIN") {
             return Some(PathBuf::from(bin));
         }
         if let Some(bin) = env_nonempty("INKWISP_ENGINE_CMD") {
             return Some(PathBuf::from(bin));
         }
-        if let Some(ref cmd) = self.engine.command {
-            if !cmd.trim().is_empty() {
-                return Some(PathBuf::from(cmd));
-            }
-        }
 
         let xdg = XdgPaths::resolve();
-        let candidates = [
+        let native_candidates = [
+            xdg.data_dir.join("bin/inkwisp-native-engine"),
+            xdg.data_dir.join("native/bin/inkwisp-native-engine"),
+        ];
+        let onnx_candidates = [
             xdg.data_dir.join("venv/bin/inkwisp-engine"),
             xdg.data_dir.join("engine-venv/bin/inkwisp-engine"),
             xdg.cache_dir.join("venv/bin/inkwisp-engine"),
         ];
-        for cand in candidates {
-            if cand.is_file() {
-                return Some(cand);
+
+        match self.engine.backend.trim().to_ascii_lowercase().as_str() {
+            "native" => {
+                for cand in native_candidates {
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+                find_in_path("inkwisp-native-engine")
+            }
+            "auto" => {
+                for cand in native_candidates {
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+                for cand in onnx_candidates {
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+                find_in_path("inkwisp-native-engine").or_else(|| find_in_path("inkwisp-engine"))
+            }
+            _ => {
+                // Default "onnx" backend.
+                for cand in onnx_candidates {
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+                find_in_path("inkwisp-engine")
             }
         }
-
-        find_in_path("inkwisp-engine")
     }
 
     /// Resolve optional models directory (`INKWISP_MODELS_DIR` -> `config.toml` -> None).
@@ -490,7 +548,38 @@ mod tests {
         assert_eq!(parsed.engine.device, "cuda");
         assert_eq!(parsed.engine.quantization, "fp16");
         assert_eq!(parsed.engine.language, "en");
+        assert_eq!(parsed.engine.backend, "onnx");
         assert_eq!(parsed.audio.target_sample_rate, 16_000);
         assert!(parsed.is_terminal("Ptyxis", "org.gnome.Ptyxis"));
+    }
+
+    #[test]
+    fn native_backend_config_and_cli_overrides_work() {
+        let mut parsed: Config = toml::from_str(
+            r#"
+            [engine]
+            backend = "native"
+            device = "vulkan:dgpu"
+            quantization = "q8_0"
+            "#,
+        )
+        .expect("parse native config");
+        assert_eq!(parsed.engine.backend, "native");
+        assert_eq!(parsed.engine.device, "vulkan:dgpu");
+        assert_eq!(parsed.engine.quantization, "q8_0");
+
+        parsed.apply_cli_engine_overrides(
+            Some("auto".into()),
+            Some(PathBuf::from("/opt/custom-worker")),
+            Some("vulkan:igpu".into()),
+            Some("q4_k_m".into()),
+        );
+        assert_eq!(parsed.engine.backend, "auto");
+        assert_eq!(parsed.engine.device, "vulkan:igpu");
+        assert_eq!(parsed.engine.quantization, "q4_k_m");
+        assert_eq!(
+            parsed.resolve_engine_bin(),
+            Some(PathBuf::from("/opt/custom-worker"))
+        );
     }
 }

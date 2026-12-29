@@ -302,8 +302,12 @@ pub enum DaemonEvent {
     Health {
         protocol_version: u32,
         engine_ready: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend: Option<String>,
         model_id: String,
         device: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_name: Option<String>,
         provider: String,
         quantization: String,
         shortcut: String,
@@ -420,8 +424,12 @@ pub struct DaemonStatusSnapshot {
     pub session_id: u64,
     pub engine_ready: bool,
     pub dock_connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
     pub model_id: String,
     pub device: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     pub provider: String,
     pub quantization: String,
     pub language: String,
@@ -450,8 +458,12 @@ pub struct OfflineTranscribeReport {
     pub digital_silence: bool,
     pub daemon_rss_kb: Option<u64>,
     pub engine_rss_kb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
     pub model_id: String,
     pub device: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     pub provider: String,
     pub quantization: String,
 }
@@ -532,17 +544,22 @@ impl EngineErrorField {
     }
 }
 
-/// Startup handshake emitted on stdout by `inkwisp-engine`.
-#[derive(Debug, Clone, Deserialize)]
+/// Startup handshake emitted on stdout by `inkwisp-engine` or `inkwisp-native-engine`.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct EngineStartupEvent {
     pub event: String,
     pub ok: Option<bool>,
     pub protocol_version: Option<u32>,
+    pub backend: Option<String>,
     pub model_id: String,
     pub model_revision: Option<String>,
     pub device: String,
+    pub device_name: Option<String>,
+    pub device_type: Option<String>,
     pub provider: String,
+    pub encoder_provider: Option<String>,
+    pub decoder_provider: Option<String>,
     pub quantization: String,
     pub load_ms: Option<f64>,
     pub warmup_ms: Option<f64>,
@@ -550,27 +567,6 @@ pub struct EngineStartupEvent {
     pub capabilities: Option<EngineCapabilities>,
     pub error_code: Option<String>,
     pub error: Option<EngineErrorField>,
-}
-
-impl Default for EngineStartupEvent {
-    fn default() -> Self {
-        Self {
-            event: String::new(),
-            ok: None,
-            protocol_version: None,
-            model_id: String::new(),
-            model_revision: None,
-            device: String::new(),
-            provider: String::new(),
-            quantization: String::new(),
-            load_ms: None,
-            warmup_ms: None,
-            rss_mb: None,
-            capabilities: None,
-            error_code: None,
-            error: None,
-        }
-    }
 }
 
 impl EngineStartupEvent {

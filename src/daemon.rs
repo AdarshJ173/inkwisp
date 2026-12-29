@@ -578,11 +578,37 @@ impl DaemonRuntime {
         }
     }
 
-    async fn reload_config(&self) -> Result<(), String> {
+    async fn reload_config(self: &Arc<Self>) -> Result<(), String> {
         let (new_cfg, _) = Config::load(Some(&self.config_path)).map_err(|e| e.to_string())?;
+        let engine_changed = {
+            let old = self.config.read().await;
+            old.engine.backend != new_cfg.engine.backend
+                || old.engine.command != new_cfg.engine.command
+                || old.engine.device != new_cfg.engine.device
+                || old.engine.quantization != new_cfg.engine.quantization
+                || old.engine.threads != new_cfg.engine.threads
+                || old.engine.models_dir != new_cfg.engine.models_dir
+        };
         self.coordinator.lock().await.reload_timing(&new_cfg);
         self.engine.update_config(new_cfg.clone()).await;
         *self.config.write().await = new_cfg;
+        if engine_changed {
+            self.coordinator.lock().await.set_engine_ready(false);
+            self.engine.shutdown().await;
+            let rt = Arc::clone(self);
+            tokio::spawn(async move {
+                match rt.engine.ensure_started().await {
+                    Ok(_) => {
+                        rt.coordinator.lock().await.set_engine_ready(true);
+                        rt.broadcast_health().await;
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "engine restart failed after config reload");
+                        rt.broadcast_health().await;
+                    }
+                }
+            });
+        }
         self.broadcast_health().await;
         Ok(())
     }
@@ -633,8 +659,10 @@ impl DaemonRuntime {
             session_id,
             engine_ready: engine_ready && eng_info.ready,
             dock_connected,
+            backend: Some(eng_info.backend),
             model_id: eng_info.model_id,
             device: eng_info.device,
+            device_name: eng_info.device_name,
             provider: eng_info.provider,
             quantization: eng_info.quantization,
             language: cfg.engine.language,
@@ -664,8 +692,10 @@ impl DaemonRuntime {
         self.broadcast(DaemonEvent::Health {
             protocol_version: PROTOCOL_VERSION,
             engine_ready: eng.ready,
+            backend: Some(eng.backend),
             model_id: eng.model_id,
             device: eng.device,
+            device_name: eng.device_name,
             provider: eng.provider,
             quantization: eng.quantization,
             shortcut,
@@ -1229,8 +1259,10 @@ pub async fn transcribe_wav_pipeline(
         digital_silence,
         daemon_rss_kb: read_self_rss_kb(),
         engine_rss_kb: engine.engine_rss_kb().await,
+        backend: Some(info.backend),
         model_id: info.model_id,
         device: info.device,
+        device_name: info.device_name,
         provider: info.provider,
         quantization: info.quantization,
     })

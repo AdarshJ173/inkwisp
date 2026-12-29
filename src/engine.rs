@@ -57,8 +57,10 @@ pub enum EngineError {
 #[derive(Debug, Clone)]
 pub struct EngineInfo {
     pub ready: bool,
+    pub backend: String,
     pub model_id: String,
     pub device: String,
+    pub device_name: Option<String>,
     pub provider: String,
     pub quantization: String,
     pub cold_start_ms: Option<f64>,
@@ -70,8 +72,10 @@ impl Default for EngineInfo {
     fn default() -> Self {
         Self {
             ready: false,
+            backend: "onnx".to_string(),
             model_id: "uninitialized".to_string(),
             device: "unknown".to_string(),
+            device_name: None,
             provider: "unknown".to_string(),
             quantization: "unknown".to_string(),
             cold_start_ms: None,
@@ -117,8 +121,10 @@ impl EngineManager {
     pub fn new(config: Config) -> Self {
         let info = EngineInfo {
             ready: false,
+            backend: config.engine.backend.clone(),
             model_id: "starting".to_string(),
             device: config.engine.device.clone(),
+            device_name: None,
             provider: "starting".to_string(),
             quantization: config.engine.quantization.clone(),
             cold_start_ms: None,
@@ -353,8 +359,31 @@ impl EngineManager {
         }
 
         let cold_start_ms = started_at.elapsed().as_secs_f64() * 1000.0;
+        let inferred_backend = startup_event.backend.clone().unwrap_or_else(|| {
+            let bin_name = bin
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if bin_name.contains("native") {
+                "native".to_string()
+            } else {
+                "onnx".to_string()
+            }
+        });
+        let resolved_provider = if !startup_event.provider.is_empty() {
+            startup_event.provider
+        } else if let (Some(enc), Some(dec)) = (
+            startup_event.encoder_provider.as_deref(),
+            startup_event.decoder_provider.as_deref(),
+        ) {
+            format!("enc:{enc}+dec:{dec}")
+        } else {
+            "unknown".to_string()
+        };
         let new_info = EngineInfo {
             ready: true,
+            backend: inferred_backend,
             model_id: if startup_event.model_id.is_empty() {
                 "cohere-transcribe-2.0-nano".to_string()
             } else {
@@ -365,11 +394,8 @@ impl EngineManager {
             } else {
                 startup_event.device
             },
-            provider: if startup_event.provider.is_empty() {
-                "unknown".to_string()
-            } else {
-                startup_event.provider
-            },
+            device_name: startup_event.device_name,
+            provider: resolved_provider,
             quantization: if startup_event.quantization.is_empty() {
                 cfg.engine.quantization.clone()
             } else {
@@ -397,8 +423,10 @@ impl EngineManager {
         *self.info.write().await = new_info.clone();
 
         info!(
+            backend = %new_info.backend,
             model_id = %new_info.model_id,
             device = %new_info.device,
+            provider = %new_info.provider,
             quantization = %new_info.quantization,
             cold_start_ms = format!("{cold_start_ms:.1}"),
             "ASR engine warm and ready"

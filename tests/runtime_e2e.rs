@@ -926,3 +926,120 @@ async fn warm_daemon_ptyxis_paste_editable_guard_transcribe_file_and_single_spaw
 
     shutdown_daemon(&h.sock_path, handle).await;
 }
+
+#[tokio::test]
+async fn native_vulkan_worker_metadata_surfaces_truthfully_in_status_and_transcribe() {
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "inkwisp-e2e-native-{}-{}",
+        std::process::id(),
+        seq
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let sock_path = dir.join("control.sock");
+    let lock_path = dir.join("inkwisp.lock");
+    let config_path = dir.join("config.toml");
+    let worker_path = dir.join("inkwisp-native-engine");
+
+    // Mock native C++ worker verifying CLI args and emitting native Vulkan metadata.
+    let script = r#"#!/usr/bin/env python3
+import json, sys
+
+args = sys.argv[1:]
+def flag_val(name, default):
+    if name in args:
+        idx = args.index(name)
+        if idx + 1 < len(args):
+            return args[idx + 1]
+    return default
+
+device = flag_val("--device", "vulkan:dgpu")
+quant = flag_val("--quantization", "q8_0")
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+emit({
+    "event": "ready",
+    "protocol_version": 1,
+    "backend": "native",
+    "model_id": "cohere-transcribe-2.0-nano-gguf",
+    "device": device,
+    "device_name": "Mock Vulkan dGPU",
+    "device_type": "dgpu",
+    "provider": "Vulkan",
+    "quantization": quant,
+})
+
+stdin = sys.stdin.buffer
+while True:
+    raw = stdin.readline()
+    if not raw:
+        break
+    msg = json.loads(raw.decode("utf-8"))
+    op = msg.get("op")
+    rid = msg.get("id", 0)
+    if op == "transcribe_pcm":
+        n = int(msg.get("pcm_bytes", 0))
+        got = 0
+        while got < n:
+            chunk = stdin.read(n - got)
+            if not chunk:
+                break
+            got += len(chunk)
+        emit({"id": rid, "ok": True, "text": "native vulkan ok", "audio_s": (got / 2.0) / 16000.0, "infer_ms": 26.0, "chunks": 1})
+    elif op == "shutdown":
+        emit({"id": rid, "ok": True})
+        break
+    else:
+        emit({"id": rid, "ok": True})
+"#;
+    fs::write(&worker_path, script).unwrap();
+    fs::set_permissions(&worker_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.apply_cli_engine_overrides(
+        Some("native".into()),
+        Some(worker_path.clone()),
+        Some("vulkan:dgpu".into()),
+        Some("q8_0".into()),
+    );
+    cfg.audio.speech_rms_threshold = 0.005;
+
+    let (backend, _active) = ScriptedAudioBackend::continuous(20);
+    let rt = DaemonRuntime::new(cfg, config_path, sock_path.clone(), backend);
+    let lp = lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lp, true).await });
+    wait_for_socket(&sock_path).await;
+
+    // Transcribe triggers/waits on engine ready; verify exact native metadata!
+    let wav = dir.join("clip.wav");
+    write_pcm16_wav(&wav, &synthetic_speech_frame(16_000));
+    let treply = send_cli_req(
+        &sock_path,
+        &serde_json::json!({"op": "transcribe_file", "wav_path": wav.to_string_lossy()}).to_string(),
+    )
+    .await;
+    assert!(treply.ok);
+    let rep = treply.transcription.expect("report");
+    assert_eq!(rep.text, "native vulkan ok");
+    assert_eq!(rep.backend.as_deref(), Some("native"));
+    assert_eq!(rep.device, "vulkan:dgpu");
+    assert_eq!(rep.device_name.as_deref(), Some("Mock Vulkan dGPU"));
+    assert_eq!(rep.provider, "Vulkan");
+    assert_eq!(rep.quantization, "q8_0");
+
+    let sreply = send_cli_req(&sock_path, r#"{"op":"status"}"#).await;
+    assert!(sreply.ok);
+    let st = sreply.status.expect("status");
+    assert_eq!(st.backend.as_deref(), Some("native"));
+    assert_eq!(st.device, "vulkan:dgpu");
+    assert_eq!(st.device_name.as_deref(), Some("Mock Vulkan dGPU"));
+    assert_eq!(st.provider, "Vulkan");
+    assert_eq!(st.quantization, "q8_0");
+
+    shutdown_daemon(&sock_path, handle).await;
+    let _ = fs::remove_dir_all(&dir);
+}

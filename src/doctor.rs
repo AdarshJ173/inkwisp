@@ -56,12 +56,21 @@ pub fn run_doctor(config: &Config, config_path: &Path, socket_override: Option<&
         Some(bin) => checks.push(DoctorCheck {
             name: "engine_binary".into(),
             status: "ok",
-            detail: format!("found {}", bin.display()),
+            detail: format!(
+                "found {} (backend={}, device={}, quant={})",
+                bin.display(),
+                config.engine.backend,
+                config.engine.device,
+                config.engine.quantization
+            ),
         }),
         None => checks.push(DoctorCheck {
             name: "engine_binary".into(),
             status: "warn",
-            detail: "inkwisp-engine not found (install engine venv or set INKWISP_ENGINE_BIN)".into(),
+            detail: format!(
+                "no ASR worker found for backend={} (install native or onnx worker, or set INKWISP_ENGINE_BIN)",
+                config.engine.backend
+            ),
         }),
     }
 
@@ -105,11 +114,13 @@ pub fn run_doctor(config: &Config, config_path: &Path, socket_override: Option<&
         Ok(reply) if reply.ok => {
             let detail = if let Some(st) = reply.status {
                 format!(
-                    "running (state={}, engine_ready={}, device={}, provider={})",
+                    "running (state={}, engine_ready={}, backend={}, device={}, provider={}, quant={})",
                     st.state.as_str(),
                     st.engine_ready,
+                    st.backend.as_deref().unwrap_or("unknown"),
                     st.device,
-                    st.provider
+                    st.provider,
+                    st.quantization
                 )
             } else {
                 "running".into()

@@ -33,7 +33,20 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Run the persistent Inkwisp background runtime daemon
-    Daemon,
+    Daemon {
+        /// Override ASR backend (onnx, native, or auto)
+        #[arg(long)]
+        backend: Option<String>,
+        /// Override ASR worker binary path
+        #[arg(long)]
+        engine_bin: Option<PathBuf>,
+        /// Override execution device (cpu, cuda, hybrid, vulkan, vulkan:dgpu, vulkan:igpu, auto)
+        #[arg(long)]
+        device: Option<String>,
+        /// Override quantization variant (int8, fp16, q8_0, q4_k_m, bf16, auto)
+        #[arg(long)]
+        quantization: Option<String>,
+    },
     /// Tap-to-toggle voice dictation (start if idle, stop if listening)
     Toggle,
     /// Start voice dictation explicitly
@@ -77,6 +90,18 @@ enum Commands {
         /// Run an isolated one-shot engine worker instead of connecting to the running daemon
         #[arg(long)]
         standalone: bool,
+        /// Override ASR backend (onnx, native, or auto; implies --standalone)
+        #[arg(long)]
+        backend: Option<String>,
+        /// Override ASR worker binary path (implies --standalone)
+        #[arg(long)]
+        engine_bin: Option<PathBuf>,
+        /// Override execution device (implies --standalone)
+        #[arg(long)]
+        device: Option<String>,
+        /// Override quantization variant (implies --standalone)
+        #[arg(long)]
+        quantization: Option<String>,
     },
     /// Print shell completion script (fish, bash, zsh)
     Completions {
@@ -95,7 +120,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let (config, config_path) = match Config::load(cli.config.as_deref()) {
+    let (mut config, config_path) = match Config::load(cli.config.as_deref()) {
         Ok(pair) => pair,
         Err(e) => {
             eprintln!("error: {e}");
@@ -104,7 +129,13 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
-        Commands::Daemon => {
+        Commands::Daemon {
+            backend,
+            engine_bin,
+            device,
+            quantization,
+        } => {
+            config.apply_cli_engine_overrides(backend, engine_bin, device, quantization);
             init_tracing();
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -142,10 +173,11 @@ fn main() -> ExitCode {
                             );
                         } else {
                             println!(
-                                "state={} engine_ready={} dock_connected={} model={} device={} provider={} quant={}",
+                                "state={} engine_ready={} dock_connected={} backend={} model={} device={} provider={} quant={}",
                                 st.state.as_str(),
                                 st.engine_ready,
                                 st.dock_connected,
+                                st.backend.as_deref().unwrap_or("unknown"),
                                 st.model_id,
                                 st.device,
                                 st.provider,
@@ -193,8 +225,17 @@ fn main() -> ExitCode {
             mode,
             raw,
             standalone,
+            backend,
+            engine_bin,
+            device,
+            quantization,
         } => {
-            if standalone {
+            let has_worker_override = backend.is_some()
+                || engine_bin.is_some()
+                || device.is_some()
+                || quantization.is_some();
+            if standalone || has_worker_override {
+                config.apply_cli_engine_overrides(backend, engine_bin, device, quantization);
                 init_tracing();
                 let rt = match tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
