@@ -23,8 +23,12 @@ ENABLE_LIVE=1
 SKIP_MODEL_DOWNLOAD=0
 SKIP_SYSTEMD=0
 SKIP_GNOME_EXT=0
+RECONFIGURE=0
+BACKEND=""
+DEVICE=""
+VARIANT=""
+CUDA_FLAG=0
 USE_CUDA=0
-VARIANT="int8"
 DRY_RUN=0
 
 usage() {
@@ -35,8 +39,16 @@ Per-user non-root install and update for Inkwisp.
 
 Options:
   --prefix <dir>          Install prefix for binaries (default: $INKWISP_PREFIX or ~/.local)
-  --variant <name>        Speech model variant: int8 (default), fp16, fp32
-  --cuda                  Install optional CUDA ONNX runtime dependencies into engine venv
+  --backend <name>        ASR backend: onnx (default) or native (no Python venv needed)
+  --device <spec>         Execution device:
+                            onnx:   cpu (default), cuda, hybrid
+                            native: vulkan (default), vulkan:dgpu, vulkan:igpu,
+                                    vulkan:amd|nvidia|intel, cuda, cpu, auto
+  --variant <name>        Speech model quantization:
+                            onnx:   int8 (default for cpu), fp16 (default for cuda), fp32
+                            native: q8_0 (default), q4_k_m, f16, bf16
+  --cuda                  Shorthand for --device cuda (uses fp16 for onnx, q8_0 for native)
+  --reconfigure           Update [engine] backend/device/quantization in existing config.toml
   --skip-model-download   Skip downloading and verifying speech model weights
   --skip-systemd          Skip installing/enabling systemd user unit and autostart fallback
   --no-gnome-extension    Skip installing/enabling the GNOME Shell extension
@@ -46,7 +58,9 @@ Options:
 
 Environment overrides:
   XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_CACHE_HOME, XDG_STATE_HOME,
-  INKWISP_PREFIX, INKWISP_ENGINE_VENV, INKWISP_MODELS_DIR, INKWISP_BINARY
+  INKWISP_PREFIX, INKWISP_ENGINE_VENV, INKWISP_NATIVE_BIN_DIR,
+  INKWISP_NATIVE_BUILD_DIR, INKWISP_MODELS_DIR, INKWISP_BINARY,
+  INKWISP_NATIVE_BINARY
 EOF
 }
 
@@ -57,13 +71,36 @@ while [[ $# -gt 0 ]]; do
       PREFIX="$2"
       shift 2
       ;;
+    --backend)
+      [[ $# -ge 2 ]] || { echo "ERROR: --backend requires onnx or native" >&2; exit 2; }
+      BACKEND="${2,,}"
+      shift 2
+      ;;
+    --device)
+      [[ $# -ge 2 ]] || { echo "ERROR: --device requires a device spec" >&2; exit 2; }
+      if [[ "$CUDA_FLAG" == "1" && "${2,,}" != "cuda" ]]; then
+        echo "ERROR: --device '$2' conflicts with --cuda." >&2
+        exit 2
+      fi
+      DEVICE="$2"
+      shift 2
+      ;;
     --variant)
-      [[ $# -ge 2 ]] || { echo "ERROR: --variant requires int8, fp16, or fp32" >&2; exit 2; }
-      VARIANT="$2"
+      [[ $# -ge 2 ]] || { echo "ERROR: --variant requires a quantization name" >&2; exit 2; }
+      VARIANT="${2,,}"
       shift 2
       ;;
     --cuda)
-      USE_CUDA=1
+      if [[ -n "$DEVICE" && "${DEVICE,,}" != "cuda" ]]; then
+        echo "ERROR: --cuda conflicts with --device '${DEVICE}'." >&2
+        exit 2
+      fi
+      CUDA_FLAG=1
+      DEVICE="cuda"
+      shift
+      ;;
+    --reconfigure)
+      RECONFIGURE=1
       shift
       ;;
     --skip-model-download)
@@ -98,13 +135,76 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "$VARIANT" in
-  int8|fp16|fp32) ;;
-  *)
-    echo "ERROR: Unsupported --variant '${VARIANT}' (expected int8, fp16, or fp32)." >&2
-    exit 2
-    ;;
-esac
+validate_backend_options() {
+  if [[ -z "$BACKEND" ]]; then
+    BACKEND="onnx"
+  fi
+
+  case "$BACKEND" in
+    onnx)
+      if [[ -z "$DEVICE" ]]; then
+        DEVICE="cpu"
+      else
+        DEVICE="${DEVICE,,}"
+      fi
+      case "$DEVICE" in
+        cpu)
+          USE_CUDA=0
+          [[ -z "$VARIANT" ]] && VARIANT="int8"
+          ;;
+        cuda|hybrid)
+          USE_CUDA=1
+          [[ -z "$VARIANT" ]] && VARIANT="fp16"
+          ;;
+        *)
+          echo "ERROR: --backend onnx only supports --device cpu, cuda, or hybrid (got '${DEVICE}'). Use --backend native for Vulkan." >&2
+          exit 2
+          ;;
+      esac
+      case "$VARIANT" in
+        int8|fp16|fp32) ;;
+        *)
+          echo "ERROR: Unsupported ONNX --variant '${VARIANT}' (expected int8, fp16, or fp32)." >&2
+          exit 2
+          ;;
+      esac
+      ;;
+    native)
+      if [[ -z "$DEVICE" ]]; then
+        DEVICE="vulkan"
+      fi
+      case "$DEVICE" in
+        auto|AUTO|cpu|CPU|cuda|CUDA|vulkan|VULKAN|dgpu|DGPU|igpu|IGPU|vulkan:dgpu|vulkan:igpu|vulkan:amd|vulkan:nvidia|vulkan:intel)
+          DEVICE="${DEVICE,,}"
+          ;;
+        vulkan:pci=*|vulkan:uuid=*|vulkan:name=*)
+          ;;
+        *)
+          echo "ERROR: Unsupported native --device '${DEVICE}' (expected vulkan, vulkan:dgpu, vulkan:igpu, vulkan:amd|nvidia|intel, vulkan:pci=..., vulkan:uuid=..., vulkan:name=..., cuda, cpu, or auto)." >&2
+          exit 2
+          ;;
+      esac
+      [[ "$DEVICE" == "cuda" ]] && USE_CUDA=1 || USE_CUDA=0
+      [[ -z "$VARIANT" ]] && VARIANT="q8_0"
+      case "$VARIANT" in
+        q8|q8_0|int8|auto) VARIANT="q8_0" ;;
+        q4|q4_k_m|int4)    VARIANT="q4_k_m" ;;
+        f16|fp16)          VARIANT="f16" ;;
+        bf16)              VARIANT="bf16" ;;
+        *)
+          echo "ERROR: Unsupported native --variant '${VARIANT}' (expected q8_0, q4_k_m, f16, or bf16)." >&2
+          exit 2
+          ;;
+      esac
+      ;;
+    *)
+      echo "ERROR: Unsupported --backend '${BACKEND}' (expected onnx or native)." >&2
+      exit 2
+      ;;
+  esac
+}
+
+validate_backend_options
 
 BIN_DIR="${PREFIX}/bin"
 DATA_DIR="${XDG_DATA_HOME}/inkwisp"
@@ -112,6 +212,9 @@ CONFIG_DIR="${XDG_CONFIG_HOME}/inkwisp"
 CACHE_DIR="${XDG_CACHE_HOME}/inkwisp"
 STATE_DIR="${XDG_STATE_HOME}/inkwisp"
 VENV_DIR="${INKWISP_ENGINE_VENV:-${DATA_DIR}/venv}"
+NATIVE_BIN_DIR="${INKWISP_NATIVE_BIN_DIR:-${DATA_DIR}/bin}"
+NATIVE_BIN="${NATIVE_BIN_DIR}/inkwisp-native-engine"
+NATIVE_BUILD_DIR="${INKWISP_NATIVE_BUILD_DIR:-${CACHE_DIR}/native-build}"
 MODELS_DIR="${INKWISP_MODELS_DIR:-${CACHE_DIR}/models}"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME}/systemd/user"
 AUTOSTART_DIR="${XDG_CONFIG_HOME}/autostart"
@@ -122,6 +225,7 @@ MANIFEST_FILE="${DATA_DIR}/install-manifest.env"
 
 EXT_SRC_DIR="${SCRIPT_DIR}/dock/gnome-extension/${INKWISP_EXT_UUID}"
 ENGINE_SRC_DIR="${SCRIPT_DIR}/engine"
+NATIVE_SRC_DIR="${SCRIPT_DIR}/native"
 
 log() {
   printf '[inkwisp-install] %s\n' "$*"
@@ -290,9 +394,96 @@ install_engine_venv() {
   log "Installed engine worker link: ${BIN_DIR}/inkwisp-engine -> ${VENV_DIR}/bin/inkwisp-engine"
 }
 
+install_native_engine() {
+  local vulkan_flag="off"
+  local cuda_flag="off"
+  case "$DEVICE" in
+    vulkan|vulkan:*|dgpu|igpu)
+      vulkan_flag="on"
+      cuda_flag="off"
+      ;;
+    cuda)
+      vulkan_flag="off"
+      cuda_flag="on"
+      ;;
+    cpu)
+      vulkan_flag="off"
+      cuda_flag="off"
+      ;;
+    auto)
+      vulkan_flag="auto"
+      cuda_flag="auto"
+      ;;
+  esac
+
+  if [[ "$DRY_RUN" == "1" ]]; then
+    if [[ -n "${INKWISP_NATIVE_BINARY:-}" ]]; then
+      echo "[dry-run] Install ${INKWISP_NATIVE_BINARY} -> ${NATIVE_BIN}"
+    else
+      echo "[dry-run] Build native ASR engine -> ${NATIVE_BIN} (--vulkan=${vulkan_flag} --cuda=${cuda_flag})"
+    fi
+    echo "[dry-run] Symlink ${NATIVE_BIN} -> ${BIN_DIR}/inkwisp-native-engine"
+    return 0
+  fi
+
+  mkdir -p "$DATA_DIR" "$CACHE_DIR" "$BIN_DIR" "$NATIVE_BIN_DIR"
+
+  if [[ -n "${INKWISP_NATIVE_BINARY:-}" ]]; then
+    if [[ ! -x "$INKWISP_NATIVE_BINARY" ]]; then
+      echo "ERROR: INKWISP_NATIVE_BINARY missing or not executable: ${INKWISP_NATIVE_BINARY}" >&2
+      exit 1
+    fi
+    local tmp_native="${NATIVE_BIN}.tmp.$$"
+    install -m 0755 "$INKWISP_NATIVE_BINARY" "$tmp_native"
+    mv -f "$tmp_native" "$NATIVE_BIN"
+  else
+    if [[ ! -f "${NATIVE_SRC_DIR}/build.sh" ]]; then
+      echo "ERROR: Native ASR builder not found at ${NATIVE_SRC_DIR}/build.sh." >&2
+      exit 1
+    fi
+    log "Building standalone native ASR engine (device=${DEVICE}, vulkan=${vulkan_flag}, cuda=${cuda_flag})..."
+    XDG_CACHE_HOME="$XDG_CACHE_HOME" bash "${NATIVE_SRC_DIR}/build.sh" \
+      --install-bin "$NATIVE_BIN" \
+      --build-dir "$NATIVE_BUILD_DIR" \
+      "--vulkan=${vulkan_flag}" \
+      "--cuda=${cuda_flag}"
+  fi
+
+  if [[ ! -x "$NATIVE_BIN" ]]; then
+    echo "ERROR: Expected native engine binary not found or not executable: ${NATIVE_BIN}" >&2
+    exit 1
+  fi
+
+  ln -sfn "$NATIVE_BIN" "${BIN_DIR}/inkwisp-native-engine"
+  log "Installed native engine binary: ${NATIVE_BIN} (linked at ${BIN_DIR}/inkwisp-native-engine)"
+}
+
+install_engine() {
+  if [[ "$BACKEND" == "native" ]]; then
+    install_native_engine
+  else
+    install_engine_venv
+  fi
+}
+
 provision_models() {
   if [[ "$SKIP_MODEL_DOWNLOAD" == "1" ]]; then
     log "Skipping speech model download (--skip-model-download)."
+    return 0
+  fi
+
+  if [[ "$BACKEND" == "native" ]]; then
+    if [[ ! -f "${NATIVE_SRC_DIR}/fetch-models.sh" ]]; then
+      echo "ERROR: Native model fetcher not found at ${NATIVE_SRC_DIR}/fetch-models.sh." >&2
+      exit 1
+    fi
+    if [[ "$DRY_RUN" == "1" ]]; then
+      echo "[dry-run] INKWISP_MODELS_DIR=${MODELS_DIR} bash ${NATIVE_SRC_DIR}/fetch-models.sh ${VARIANT}"
+      return 0
+    fi
+    mkdir -p "$MODELS_DIR"
+    log "Downloading and verifying local GGUF speech model (quantization=${VARIANT}) into ${MODELS_DIR}..."
+    INKWISP_MODELS_DIR="$MODELS_DIR" bash "${NATIVE_SRC_DIR}/fetch-models.sh" "$VARIANT"
     return 0
   fi
 
@@ -303,9 +494,166 @@ provision_models() {
   fi
 
   mkdir -p "$MODELS_DIR"
-  log "Downloading and verifying local speech model (quantization=${VARIANT}) into ${MODELS_DIR}..."
+  log "Downloading and verifying local ONNX speech model (quantization=${VARIANT}) into ${MODELS_DIR}..."
   INKWISP_MODELS_DIR="$MODELS_DIR" "${BIN_DIR}/inkwisp-engine" download --quantization "$VARIANT"
   INKWISP_MODELS_DIR="$MODELS_DIR" "${BIN_DIR}/inkwisp-engine" verify --quantization "$VARIANT"
+}
+
+configure_engine_config() {
+  local config_file="${CONFIG_DIR}/config.toml"
+  local custom_cmd=""
+  local custom_models=""
+
+  if [[ "$BACKEND" == "onnx" && -n "${INKWISP_ENGINE_VENV:-}" ]]; then
+    custom_cmd="${VENV_DIR}/bin/inkwisp-engine"
+  elif [[ "$BACKEND" == "native" && -n "${INKWISP_NATIVE_BIN_DIR:-}" ]]; then
+    custom_cmd="${NATIVE_BIN}"
+  fi
+  if [[ -n "${INKWISP_MODELS_DIR:-}" ]]; then
+    custom_models="${MODELS_DIR}"
+  fi
+
+  if [[ ! -f "$config_file" ]]; then
+    if [[ "$DRY_RUN" == "1" ]]; then
+      echo "[dry-run] Write initial config ${config_file} (backend=${BACKEND}, device=${DEVICE}, quantization=${VARIANT})"
+      return 0
+    fi
+    mkdir -p "$CONFIG_DIR"
+    local tmp_cfg="${config_file}.tmp.$$"
+    python3 - "$tmp_cfg" "$BACKEND" "$DEVICE" "$VARIANT" "$custom_cmd" "$custom_models" <<'PY'
+import json
+import sys
+
+dst, backend, device, quant, custom_cmd, custom_models = sys.argv[1:7]
+lines = [
+    "# Generated by Inkwisp installer. Edit freely; upgrades preserve this file",
+    "# unless you pass --reconfigure to ./install.sh.",
+    "[engine]",
+    f"backend = {json.dumps(backend)}",
+    f"device = {json.dumps(device)}",
+    f"quantization = {json.dumps(quant)}",
+]
+if custom_cmd:
+    lines.append(f"command = {json.dumps(custom_cmd)}")
+if custom_models:
+    lines.append(f"models_dir = {json.dumps(custom_models)}")
+with open(dst, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(lines) + "\n")
+PY
+    mv -f "$tmp_cfg" "$config_file"
+    log "Wrote initial engine config: ${config_file} (backend=${BACKEND}, device=${DEVICE}, quantization=${VARIANT})"
+    return 0
+  fi
+
+  if [[ "$RECONFIGURE" == "0" ]]; then
+    if [[ "$DRY_RUN" == "1" ]]; then
+      echo "[dry-run] Preserve existing ${config_file}"
+      return 0
+    fi
+    python3 - "$config_file" "$BACKEND" "$DEVICE" "$VARIANT" <<'PY' || true
+import sys
+import tomllib
+
+cfg_path, want_backend, want_device, want_quant = sys.argv[1:5]
+try:
+    with open(cfg_path, "rb") as fh:
+        data = tomllib.load(fh)
+except Exception:
+    sys.exit(0)
+
+eng = data.get("engine") or {}
+cur_backend = eng.get("backend", "onnx")
+cur_device = eng.get("device", "cpu")
+cur_quant = eng.get("quantization", "int8")
+
+if (cur_backend, cur_device, cur_quant) != (want_backend, want_device, want_quant):
+    print(
+        f"WARN: Preserved existing {cfg_path} (engine: backend={cur_backend}, "
+        f"device={cur_device}, quantization={cur_quant}), which differs from "
+        f"installed backend={want_backend}, device={want_device}, quantization={want_quant}. "
+        f"Re-run with --reconfigure or edit {cfg_path} to switch.",
+        file=sys.stderr,
+    )
+PY
+    return 0
+  fi
+
+  if [[ "$DRY_RUN" == "1" ]]; then
+    echo "[dry-run] Reconfigure [engine] in ${config_file} (backend=${BACKEND}, device=${DEVICE}, quantization=${VARIANT})"
+    return 0
+  fi
+
+  local tmp_cfg="${config_file}.tmp.$$"
+  python3 - "$config_file" "$tmp_cfg" "$BACKEND" "$DEVICE" "$VARIANT" "$custom_cmd" "$custom_models" <<'PY'
+import json
+import re
+import sys
+import tomllib
+
+src, dst, backend, device, quant, custom_cmd, custom_models = sys.argv[1:8]
+with open(src, "r", encoding="utf-8") as fh:
+    orig_lines = fh.read().splitlines()
+
+updates = {
+    "backend": json.dumps(backend),
+    "device": json.dumps(device),
+    "quantization": json.dumps(quant),
+}
+if custom_cmd:
+    updates["command"] = json.dumps(custom_cmd)
+if custom_models:
+    updates["models_dir"] = json.dumps(custom_models)
+
+section_re = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+key_re = re.compile(r"^(\s*)([A-Za-z0-9_-]+)(\s*=\s*.*)$")
+
+out_lines = []
+in_engine = False
+found_engine = False
+seen_keys = set()
+
+for line in orig_lines:
+    m_sec = section_re.match(line)
+    if m_sec:
+        if in_engine:
+            for k, v in updates.items():
+                if k not in seen_keys:
+                    out_lines.append(f"{k} = {v}")
+        sec_name = m_sec.group(1).strip()
+        in_engine = (sec_name == "engine")
+        if in_engine:
+            found_engine = True
+        out_lines.append(line)
+        continue
+
+    if in_engine:
+        m_key = key_re.match(line)
+        if m_key and m_key.group(2) in updates:
+            k = m_key.group(2)
+            out_lines.append(f"{m_key.group(1)}{k} = {updates[k]}")
+            seen_keys.add(k)
+            continue
+
+    out_lines.append(line)
+
+if in_engine:
+    for k, v in updates.items():
+        if k not in seen_keys:
+            out_lines.append(f"{k} = {v}")
+elif not found_engine:
+    if out_lines and out_lines[-1].strip() != "":
+        out_lines.append("")
+    out_lines.append("[engine]")
+    for k, v in updates.items():
+        out_lines.append(f"{k} = {v}")
+
+rendered = "\n".join(out_lines) + "\n"
+tomllib.loads(rendered)
+with open(dst, "w", encoding="utf-8") as fh:
+    fh.write(rendered)
+PY
+  mv -f "$tmp_cfg" "$config_file"
+  log "Reconfigured [engine] in ${config_file} (backend=${BACKEND}, device=${DEVICE}, quantization=${VARIANT})"
 }
 
 install_icons_and_desktop() {
@@ -385,8 +733,10 @@ install_startup_service() {
   fi
 
   local extra_env=""
-  if [[ -n "${INKWISP_ENGINE_VENV:-}" ]]; then
+  if [[ "$BACKEND" == "onnx" && -n "${INKWISP_ENGINE_VENV:-}" ]]; then
     extra_env+=$'\n'"Environment=\"INKWISP_ENGINE_BIN=${VENV_DIR}/bin/inkwisp-engine\""
+  elif [[ "$BACKEND" == "native" && -n "${INKWISP_NATIVE_BIN_DIR:-}" ]]; then
+    extra_env+=$'\n'"Environment=\"INKWISP_ENGINE_BIN=${NATIVE_BIN}\""
   fi
   if [[ -n "${INKWISP_MODELS_DIR:-}" ]]; then
     extra_env+=$'\n'"Environment=\"INKWISP_MODELS_DIR=${MODELS_DIR}\""
@@ -475,6 +825,9 @@ write_manifest() {
   local tmp="${MANIFEST_FILE}.tmp.$$"
   cat >"$tmp" <<EOF
 # Inkwisp per-user install manifest (managed by install.sh / uninstall.sh)
+BACKEND=${BACKEND}
+DEVICE=${DEVICE}
+VARIANT=${VARIANT}
 PREFIX=${PREFIX}
 BIN_DIR=${BIN_DIR}
 DATA_DIR=${DATA_DIR}
@@ -482,6 +835,8 @@ CONFIG_DIR=${CONFIG_DIR}
 CACHE_DIR=${CACHE_DIR}
 STATE_DIR=${STATE_DIR}
 VENV_DIR=${VENV_DIR}
+NATIVE_BIN_DIR=${NATIVE_BIN_DIR}
+NATIVE_BUILD_DIR=${NATIVE_BUILD_DIR}
 MODELS_DIR=${MODELS_DIR}
 GNOME_EXT_ROOT=${GNOME_EXT_ROOT}
 SYSTEMD_USER_DIR=${SYSTEMD_USER_DIR}
@@ -503,15 +858,18 @@ print_path_hint() {
 }
 
 # Preflight checks (read-only).
-if [[ "$USE_CUDA" == "1" ]]; then
+if [[ "$BACKEND" == "native" ]]; then
+  check_disk_space "$CACHE_DIR" 1048576
+elif [[ "$USE_CUDA" == "1" ]]; then
   check_disk_space "$CACHE_DIR" 2621440
 else
   check_disk_space "$CACHE_DIR" 1572864
 fi
 
 install_rust_binary
-install_engine_venv
+install_engine
 provision_models
+configure_engine_config
 install_icons_and_desktop
 install_completions
 install_gnome_extension
@@ -519,4 +877,4 @@ install_startup_service
 write_manifest
 print_path_hint
 
-log "Inkwisp installation complete."
+log "Inkwisp installation complete (backend=${BACKEND}, device=${DEVICE}, quantization=${VARIANT})."
