@@ -1,68 +1,32 @@
 /**
- * Pure state machine, spring interpolation, audio spectrum resampling,
- * adaptive frame pacing, and curve geometry for Inkwisp Dock.
+ * Pure state machine, 5-bar equalizer audio mapping, adaptive frame pacing,
+ * and compact 120x16 tapered-tab geometry for Inkwisp Dock.
  *
  * Zero GNOME Shell / GTK imports so this module runs identically inside
  * GNOME Shell 51 and offline GJS unit/render tests.
  */
 
-export const CANVAS_WIDTH = 320;
-export const CANVAS_HEIGHT = 76;
+export const CANVAS_WIDTH = 120;
+export const CANVAS_HEIGHT = 16;
 
-// 4x4 Bayer Ordered Dithering Matrix (values in [0, 1))
-export const BAYER_4X4 = [
-    [0 / 16, 8 / 16, 2 / 16, 10 / 16],
-    [12 / 16, 4 / 16, 14 / 16, 6 / 16],
-    [3 / 16, 11 / 16, 1 / 16, 9 / 16],
-    [15 / 16, 7 / 16, 13 / 16, 5 / 16],
-];
+export const BAR_COUNT = 5;
+// Guaranteed minimum white vertical bar heights (logical px) matching the
+// low-profile reference silhouette — always visible even during silence or stalled audio.
+export const MIN_BAR_HEIGHTS = Object.freeze([3, 6, 10, 6, 3]);
+// Audio-reactive upper ceiling (logical px) inside the 16px tab height.
+export const MAX_BAR_HEIGHTS = Object.freeze([7, 10, 13, 10, 7]);
+export const TRANSCRIBING_BASE_HEIGHTS = Object.freeze([4, 6, 8, 6, 4]);
+export const IDLE_SUBTLE_HEIGHTS = Object.freeze([2, 3, 5, 3, 2]);
 
-// Target geometry & OLED hardware monochrome/accent palette per visual state.
-// Compact (~33% smaller than original 480x110 reference) preserving exact S-curve
-// proportions with legible, low-key dark-OLED separation at native 2x HiDPI.
+// Unified low-profile 120x16 pure-black tapered tab silhouette across all states.
+// Under the shipped default (`idle-visibility = 'hidden'`), idle is 100% hidden (0x0).
 export const TARGETS = Object.freeze({
-    idle: Object.freeze({
-        halfW: 74,
-        peakH: 13,
-        rimAlpha: 0.22,
-        cHi: [182, 186, 198],
-        cLo: [68, 70, 80],
-    }),
-    listening: Object.freeze({
-        halfW: 124,
-        peakH: 39,
-        rimAlpha: 0.50,
-        cHi: [255, 255, 255],
-        cLo: [152, 156, 170],
-    }),
-    transcribing: Object.freeze({
-        halfW: 106,
-        peakH: 31,
-        rimAlpha: 0.45,
-        cHi: [255, 244, 228],
-        cLo: [186, 156, 124],
-    }),
-    pasted: Object.freeze({
-        halfW: 100,
-        peakH: 30,
-        rimAlpha: 0.50,
-        cHi: [226, 255, 236],
-        cLo: [48, 209, 88],
-    }),
-    copied: Object.freeze({
-        halfW: 100,
-        peakH: 30,
-        rimAlpha: 0.50,
-        cHi: [224, 246, 255],
-        cLo: [90, 200, 250],
-    }),
-    error: Object.freeze({
-        halfW: 96,
-        peakH: 28,
-        rimAlpha: 0.54,
-        cHi: [255, 224, 222],
-        cLo: [255, 69, 58],
-    }),
+    idle: Object.freeze({ halfW: 60, peakH: 16 }),
+    listening: Object.freeze({ halfW: 60, peakH: 16 }),
+    transcribing: Object.freeze({ halfW: 60, peakH: 16 }),
+    pasted: Object.freeze({ halfW: 60, peakH: 16 }),
+    copied: Object.freeze({ halfW: 60, peakH: 16 }),
+    error: Object.freeze({ halfW: 60, peakH: 16 }),
 });
 
 export const VALID_VISUAL_STATES = Object.freeze(Object.keys(TARGETS));
@@ -163,61 +127,6 @@ export function normalizeVisualState(rawState) {
 }
 
 /**
- * Evaluate the cubic Bezier fluid S-curve top Y for a given X in canvas space.
- * Curve matches traceFluidCurve:
- *   leftX = cx - halfW, rightX = cx + halfW, topY = bottomY - peakH
- *   shoulder = halfW * 0.42, crown = halfW * 0.38
- *
- * Uses symmetric normalized parameter u in [0, 1] from edge to center.
- */
-export function buildCurveTopYLut(cx, bottomY, halfW, peakH, minX, step, colCount) {
-    const out = new Float64Array(colCount);
-    if (halfW <= 0.5 || peakH <= 0.5) {
-        out.fill(bottomY + 1);
-        return out;
-    }
-
-    // Build a dense 64-sample monotonic LUT in normalized distance d = |x - cx| / halfW in [0, 1]
-    // For the right half: P0=(0, peakH), P1=(0.38, peakH), P2=(0.58, 0), P3=(1, 0) in (d, h).
-    // Note: x(u) = 3(1-u)^2 u (0.38) + 3(1-u) u^2 (0.58) + u^3 is strictly increasing in u.
-    const SAMPLES = 64;
-    const sampleD = new Float64Array(SAMPLES + 1);
-    const sampleH = new Float64Array(SAMPLES + 1);
-    for (let i = 0; i <= SAMPLES; i++) {
-        const u = i / SAMPLES;
-        const omt = 1 - u;
-        const omt2 = omt * omt;
-        const u2 = u * u;
-        sampleD[i] = 3 * omt2 * u * 0.38 + 3 * omt * u2 * 0.58 + u2 * u;
-        sampleH[i] = (omt2 * omt + 3 * omt2 * u) * peakH;
-    }
-
-    for (let gx = 0; gx < colCount; gx++) {
-        const x = minX + (gx + 0.5) * step;
-        const d = Math.abs(x - cx) / halfW;
-        if (d >= 1.0) {
-            out[gx] = bottomY + 1;
-            continue;
-        }
-        // Binary search in sampleD
-        let lo = 0;
-        let hi = SAMPLES;
-        while (hi - lo > 1) {
-            const mid = (lo + hi) >> 1;
-            if (sampleD[mid] <= d)
-                lo = mid;
-            else
-                hi = mid;
-        }
-        const span = sampleD[hi] - sampleD[lo];
-        const f = span > 1e-9 ? (d - sampleD[lo]) / span : 0;
-        const h = sampleH[lo] + (sampleH[hi] - sampleH[lo]) * f;
-        out[gx] = bottomY - h;
-    }
-    return out;
-}
-
-/**
  * Deterministic waveform synthesis used ONLY for offline preview rendering
  * (never used to fake speech during live listening).
  */
@@ -259,45 +168,21 @@ export class DockState {
         this._speaking = false;
         this._lastAudioMs = -1e9;
 
-        // Logical-pixel animated parameters (scaled by dpr at draw time)
-        const init = this._getEffectiveTarget();
+        // 5 vertical equalizer bar heights in logical px (always >= MIN_BAR_HEIGHTS during listening)
+        this.bars = new Float64Array(MIN_BAR_HEIGHTS);
+
+        const hidden = this._shouldHideWhenIdle();
         this.anim = {
-            halfW: init.halfW,
-            peakH: init.peakH,
-            rimAlpha: init.rimAlpha,
-            horizonAlpha: init.horizonAlpha,
-            cHi: [...init.cHi],
-            cLo: [...init.cLo],
+            halfW: hidden ? 0 : CANVAS_WIDTH / 2,
+            peakH: hidden ? 0 : CANVAS_HEIGHT,
             energy: 0,
-            hoverBoost: 0,
         };
+        this.snapToTarget();
     }
 
     _shouldHideWhenIdle() {
         return this.state === 'idle' &&
             (this.idleVisibility === 'hidden' || this.fullscreenActive || this.overviewActive);
-    }
-
-    _getEffectiveTarget() {
-        const base = TARGETS[this.state] ?? TARGETS.idle;
-        if (this._shouldHideWhenIdle()) {
-            return {
-                halfW: base.halfW * 0.72,
-                peakH: 0,
-                rimAlpha: 0,
-                horizonAlpha: 0,
-                cHi: base.cHi,
-                cLo: base.cLo,
-            };
-        }
-        return {
-            halfW: base.halfW,
-            peakH: base.peakH,
-            rimAlpha: base.rimAlpha,
-            horizonAlpha: 1,
-            cHi: base.cHi,
-            cLo: base.cLo,
-        };
     }
 
     setState(rawState, nowMs, meta = {}) {
@@ -324,8 +209,7 @@ export class DockState {
                 this._audioRms = 0;
                 this.handsFree = false;
             }
-            if (this.reducedMotion)
-                this.snapToTarget();
+            this.snapToTarget();
         }
         return changed;
     }
@@ -335,8 +219,7 @@ export class DockState {
         if (this.idleVisibility === normalized)
             return false;
         this.idleVisibility = normalized;
-        if (this.reducedMotion)
-            this.snapToTarget();
+        this.snapToTarget();
         return true;
     }
 
@@ -345,8 +228,7 @@ export class DockState {
         if (this.reducedMotion === next)
             return false;
         this.reducedMotion = next;
-        if (next)
-            this.snapToTarget();
+        this.snapToTarget();
         return true;
     }
 
@@ -355,8 +237,7 @@ export class DockState {
         if (this.fullscreenActive === next)
             return false;
         this.fullscreenActive = next;
-        if (this.reducedMotion)
-            this.snapToTarget();
+        this.snapToTarget();
         return true;
     }
 
@@ -365,8 +246,7 @@ export class DockState {
         if (this.overviewActive === next)
             return false;
         this.overviewActive = next;
-        if (this.reducedMotion)
-            this.snapToTarget();
+        this.snapToTarget();
         return true;
     }
 
@@ -375,8 +255,6 @@ export class DockState {
         if (this.hovered === next)
             return false;
         this.hovered = next;
-        if (this.reducedMotion)
-            this.anim.hoverBoost = next ? 0.10 : 0;
         return true;
     }
 
@@ -432,25 +310,34 @@ export class DockState {
     }
 
     snapToTarget() {
-        const tgt = this._getEffectiveTarget();
-        this.anim.halfW = tgt.halfW;
-        this.anim.peakH = tgt.peakH;
-        this.anim.rimAlpha = tgt.rimAlpha;
-        this.anim.horizonAlpha = tgt.horizonAlpha;
-        this.anim.cHi[0] = tgt.cHi[0];
-        this.anim.cHi[1] = tgt.cHi[1];
-        this.anim.cHi[2] = tgt.cHi[2];
-        this.anim.cLo[0] = tgt.cLo[0];
-        this.anim.cLo[1] = tgt.cLo[1];
-        this.anim.cLo[2] = tgt.cLo[2];
+        if (this._shouldHideWhenIdle()) {
+            this.anim.halfW = 0;
+            this.anim.peakH = 0;
+            this.anim.energy = 0;
+            this.bars.fill(0);
+            return;
+        }
+        const base = TARGETS[this.state] ?? TARGETS.idle;
+        this.anim.halfW = base.halfW;
+        this.anim.peakH = base.peakH;
         this.anim.energy = 0;
-        this.anim.hoverBoost = this.hovered && !this._shouldHideWhenIdle() ? 0.10 : 0;
+
+        if (this.state === 'listening') {
+            for (let i = 0; i < BAR_COUNT; i++)
+                this.bars[i] = MIN_BAR_HEIGHTS[i];
+        } else if (this.state === 'transcribing') {
+            for (let i = 0; i < BAR_COUNT; i++)
+                this.bars[i] = TRANSCRIBING_BASE_HEIGHTS[i];
+        } else if (this.state === 'idle') {
+            for (let i = 0; i < BAR_COUNT; i++)
+                this.bars[i] = IDLE_SUBTLE_HEIGHTS[i];
+        } else {
+            this.bars.fill(0);
+        }
     }
 
     /**
      * Sample mirrored audio amplitude at normalized horizontal coordinate nx in [0, 1].
-     * Mirrors from center outward exactly like stt-dock.html (distCenter * len * 0.65),
-     * with smooth linear interpolation across any bin count (8, 16, 24, 32...).
      */
     sampleAudio(nx, tSec) {
         if (this.simulationMode)
@@ -458,7 +345,7 @@ export class DockState {
 
         const len = this._smoothBins.length;
         if (len === 0)
-            return 0.05;
+            return 0;
 
         const distCenter = Math.abs(nx - 0.5) * 2; // 0 at center, 1 at edges
         const fIdx = clamp(distCenter * (len - 1) * 0.72, 0, len - 1);
@@ -466,23 +353,25 @@ export class DockState {
         const i1 = Math.min(len - 1, i0 + 1);
         const frac = fIdx - i0;
         const binVal = this._smoothBins[i0] * (1 - frac) + this._smoothBins[i1] * frac;
-        // Gentle perceptual curve lifts conversational laptop-mic speech without inflating silence floor
-        const shaped = binVal > 0.055 ? Math.pow(binVal, 0.72) : binVal;
-        const env = Math.pow(Math.sin(clamp(nx, 0, 1) * Math.PI), 0.75);
-        return clamp(Math.max(0.05, shaped * (0.45 + 0.55 * env)), 0.05, 1.0);
+        const shaped = binVal > 0.04 ? Math.pow(binVal, 0.75) : binVal;
+        const env = Math.pow(Math.sin(clamp(nx, 0, 1) * Math.PI), 0.65);
+        return clamp(shaped * (0.45 + 0.55 * env), 0, 1);
     }
 
     _hasResidualAudio() {
         for (let i = 0; i < this._smoothBins.length; i++) {
-            if (this._smoothBins[i] > 0.065)
+            if (this._smoothBins[i] > 0.02)
+                return true;
+        }
+        for (let i = 0; i < BAR_COUNT; i++) {
+            if (this.bars[i] > MIN_BAR_HEIGHTS[i] + 0.15)
                 return true;
         }
         return false;
     }
 
     /**
-     * Advance state springs & audio smoothing to nowMs.
-     * Also enforces the local fallback timeout if confirmation state lingers after disconnect.
+     * Advance 5-bar audio smoothing & state animation to nowMs.
      * Never times out or hides an active `listening` hold.
      */
     step(nowMs) {
@@ -499,173 +388,162 @@ export class DockState {
             this.setState('idle', nowMs, { detail: null });
         }
 
-        // Smooth real audio bins (fast attack, fluid release, decay on stale frames)
-        const audioFresh = (nowMs - this._lastAudioMs) <= AUDIO_STALE_MS;
-        const attackA = this.reducedMotion ? 0.65 : dtAlpha(0.45, dtSec || (1 / 60));
-        const releaseA = this.reducedMotion ? 0.45 : dtAlpha(0.18, dtSec || (1 / 60));
-        for (let i = 0; i < this._smoothBins.length; i++) {
-            const targetBin = (this.state === 'listening' && audioFresh) ? this._rawBins[i] : 0.05;
-            const cur = this._smoothBins[i];
-            const k = targetBin > cur ? attackA : releaseA;
-            this._smoothBins[i] = lerp(cur, targetBin, k);
-        }
-
         const elapsed = Math.max(0, (nowMs - this.stateStartMs) * 0.001);
-        const tgt = this._getEffectiveTarget();
 
-        let liveEnergy = 0;
-        if (this.state === 'listening') {
-            if (this.simulationMode) {
-                liveEnergy = sampleSimulatedAudio(0.5, tSec);
-            } else if (audioFresh) {
-                liveEnergy = Math.max(this._audioEnergy, this._smoothBins[0] ?? 0);
-            } else {
-                liveEnergy = 0.05;
-            }
-        } else if (!this.reducedMotion) {
-            if ((this.state === 'pasted' || this.state === 'copied') && elapsed < 0.35)
-                liveEnergy = Math.sin((elapsed / 0.35) * Math.PI) * 0.45;
-            else if (this.state === 'error' && elapsed < 0.30)
-                liveEnergy = Math.sin((elapsed / 0.30) * Math.PI) * 0.30;
-        }
-
-        if (this.reducedMotion) {
-            this.anim.energy = this.state === 'listening' ? liveEnergy * 0.45 : 0;
-            this.anim.halfW = tgt.halfW;
-            this.anim.peakH = tgt.peakH + (this.state === 'listening' ? this.anim.energy * 4 : 0);
-            this.anim.rimAlpha = tgt.rimAlpha;
-            this.anim.horizonAlpha = tgt.horizonAlpha;
-            for (let i = 0; i < 3; i++) {
-                this.anim.cHi[i] = tgt.cHi[i];
-                this.anim.cLo[i] = tgt.cLo[i];
-            }
-            this.anim.hoverBoost = this.hovered && !this._shouldHideWhenIdle() ? 0.10 : 0;
+        if (this._shouldHideWhenIdle()) {
+            this.snapToTarget();
             return { tSec, elapsed };
         }
 
-        const dt = dtSec || (1 / 60);
-        const rising = tgt.peakH > this.anim.peakH + 0.5;
-        const ease = dtAlpha(rising ? 0.24 : 0.12, dt);
-        const energyEase = dtAlpha(0.22, dt);
-        const colorEase = dtAlpha(rising ? 0.18 : 0.10, dt);
+        const base = TARGETS[this.state] ?? TARGETS.idle;
+        this.anim.halfW = base.halfW;
+        this.anim.peakH = base.peakH;
 
-        this.anim.energy = lerp(this.anim.energy, liveEnergy, energyEase);
-        this.anim.halfW = lerp(this.anim.halfW, tgt.halfW, ease);
-        this.anim.peakH = lerp(this.anim.peakH, tgt.peakH + this.anim.energy * 8, ease);
-        this.anim.rimAlpha = lerp(this.anim.rimAlpha, tgt.rimAlpha, ease);
-        this.anim.horizonAlpha = lerp(this.anim.horizonAlpha, tgt.horizonAlpha, ease);
-        this.anim.hoverBoost = lerp(
-            this.anim.hoverBoost,
-            (this.hovered && !this._shouldHideWhenIdle()) ? 0.10 : 0,
-            ease
-        );
+        const dt = dtSec || (1 / 30);
+        const audioFresh = (nowMs - this._lastAudioMs) <= AUDIO_STALE_MS;
+        const attackA = this.reducedMotion ? 0.65 : dtAlpha(0.45, dt);
+        const releaseA = this.reducedMotion ? 0.45 : dtAlpha(0.20, dt);
 
-        for (let i = 0; i < 3; i++) {
-            this.anim.cHi[i] = lerp(this.anim.cHi[i], tgt.cHi[i], colorEase);
-            this.anim.cLo[i] = lerp(this.anim.cLo[i], tgt.cLo[i], colorEase);
+        for (let i = 0; i < this._smoothBins.length; i++) {
+            const targetBin = (this.state === 'listening' && audioFresh) ? this._rawBins[i] : 0;
+            const cur = this._smoothBins[i];
+            const k = targetBin > cur ? attackA : releaseA;
+            const next = lerp(cur, targetBin, k);
+            this._smoothBins[i] = next < 0.01 ? 0 : next;
         }
 
-        // Snap cleanly to exact zero target once hidden tail becomes visually empty so
-        // invisible halfW/color tails never keep the 60 Hz timer spinning after Clutter hides the actor.
-        if (this._shouldHideWhenIdle() && this.anim.peakH < 0.22 && this.anim.horizonAlpha < 0.015)
-            this.snapToTarget();
+        if (this.state === 'listening') {
+            let liveEnergy = 0;
+            if (this.simulationMode)
+                liveEnergy = sampleSimulatedAudio(0.5, tSec);
+            else if (audioFresh)
+                liveEnergy = Math.max(this._audioEnergy, this._smoothBins[0] ?? 0);
+            this.anim.energy = lerp(this.anim.energy, liveEnergy, dtAlpha(0.25, dt));
+
+            // 5 equalizer bars anchored strictly at or above MIN_BAR_HEIGHTS = [3, 6, 10, 6, 3]
+            const samplePositions = [0.16, 0.34, 0.50, 0.66, 0.84];
+            for (let i = 0; i < BAR_COUNT; i++) {
+                const minH = MIN_BAR_HEIGHTS[i];
+                const maxH = MAX_BAR_HEIGHTS[i];
+                if (this.reducedMotion) {
+                    this.bars[i] = minH;
+                } else {
+                    const amp = this.sampleAudio(samplePositions[i], tSec);
+                    const targetH = clamp(minH + amp * (maxH - minH), minH, maxH);
+                    const k = targetH > this.bars[i] ? attackA : releaseA;
+                    const nextH = lerp(this.bars[i], targetH, k);
+                    this.bars[i] = nextH <= minH + 0.08 ? minH : clamp(nextH, minH, maxH);
+                }
+            }
+        } else if (this.state === 'transcribing') {
+            this.anim.energy = 0;
+            for (let i = 0; i < BAR_COUNT; i++) {
+                if (this.reducedMotion) {
+                    this.bars[i] = TRANSCRIBING_BASE_HEIGHTS[i];
+                } else {
+                    const wave = 0.5 + 0.5 * Math.sin(tSec * 4.8 - i * 0.85);
+                    this.bars[i] = 3.5 + wave * 5.5;
+                }
+            }
+        } else if (this.state === 'idle') {
+            this.anim.energy = 0;
+            for (let i = 0; i < BAR_COUNT; i++)
+                this.bars[i] = IDLE_SUBTLE_HEIGHTS[i];
+        } else {
+            this.anim.energy = 0;
+            this.bars.fill(0);
+        }
 
         return { tSec, elapsed };
     }
 
+    getBarHeights() {
+        return this.bars;
+    }
+
     isSettled() {
-        const tgt = this._getEffectiveTarget();
-        if (Math.abs(this.anim.halfW - tgt.halfW) > 0.25)
-            return false;
-        if (Math.abs(this.anim.peakH - tgt.peakH) > 0.25)
-            return false;
-        if (Math.abs(this.anim.rimAlpha - tgt.rimAlpha) > 0.004)
-            return false;
-        if (Math.abs(this.anim.horizonAlpha - tgt.horizonAlpha) > 0.008)
-            return false;
-        const targetHover = (this.hovered && !this._shouldHideWhenIdle()) ? 0.10 : 0;
-        if (Math.abs(this.anim.hoverBoost - targetHover) > 0.004)
-            return false;
-        for (let i = 0; i < 3; i++) {
-            if (Math.abs(this.anim.cHi[i] - tgt.cHi[i]) > 0.6)
-                return false;
-            if (Math.abs(this.anim.cLo[i] - tgt.cLo[i]) > 0.6)
-                return false;
-        }
-        return true;
+        if (this._shouldHideWhenIdle())
+            return this.isVisuallyEmpty();
+        if (this.state === 'listening')
+            return !this._hasResidualAudio();
+        return this.state !== 'transcribing';
     }
 
     /**
      * Adaptive timer interval in milliseconds, or `null` when timer should be stopped (0% CPU).
+     * Note: hiding the timer NEVER hides the visible native tab or its 5 white minimum bars!
      */
     recommendedIntervalMs(nowMs) {
-        if (this._shouldHideWhenIdle() && (this.isSettled() || this.isVisuallyEmpty()))
+        if (this._shouldHideWhenIdle())
             return null;
 
-        if (this.reducedMotion) {
-            // In reduced motion, keep updating while audio frames are fresh or decaying;
-            // once settled in silence, park timer while keeping active curve & recording dot visible.
-            if (this.state === 'listening') {
-                const audioFresh = (nowMs - this._lastAudioMs) <= AUDIO_STALE_MS;
-                return (audioFresh || this._hasResidualAudio()) ? 33 : null;
-            }
+        if (this.reducedMotion)
+            return null;
+
+        if (this.state === 'listening') {
+            const audioFresh = (nowMs - this._lastAudioMs) <= AUDIO_STALE_MS;
+            if (this.simulationMode || audioFresh || this._hasResidualAudio())
+                return 33; // ~30 Hz bar audio pulse; parks at 0% CPU on quiet holds while 5 bars stay pinned
             return null;
         }
 
-        if (this.state === 'idle') {
-            // 60 Hz while transitioning back to idle; gentle 15 Hz for slow sin(t*1.8) breathing
-            return this.isSettled() ? 66 : 16;
-        }
+        if (this.state === 'transcribing')
+            return 33; // gentle 30 Hz bar wave
 
-        // Active states (listening, transcribing, pasted, copied, error): silky 60 Hz
-        return 16;
+        // idle (subtle), pasted, copied, error: crisp static silhouette -> 0% CPU
+        return null;
     }
 
     isVisuallyEmpty() {
-        return this.anim.peakH <= 0.22 && this.anim.horizonAlpha <= 0.015;
+        return this.anim.peakH <= 0.25 || this.anim.halfW <= 0.25;
     }
 
-    /**
-     * Whether the dock canvas should be shown (either target wants visibility, or
-     * collapse animation has not yet reached exact zero).
-     */
     shouldBeVisible() {
         return !this._shouldHideWhenIdle() || !this.isVisuallyEmpty();
     }
 
     /**
-     * Tight logical-pixel bounding box of the active bell curve for click-through hit region.
-     * Transparent outer corners of the 320x76 canvas remain 100% click-through.
+     * Returns true strictly when an unlocked active state is displayed and
+     * compositor unredirect should be inhibited (matching GNOME Shell OSD).
+     * Never returns true at idle (hidden or subtle) or while screen-locked.
+     */
+    shouldDisableUnredirect(locked = false) {
+        return !locked && this.state !== 'idle' && this.shouldBeVisible();
+    }
+
+    /**
+     * Tight logical-pixel bounding box of the active 120x16 tab (0x0 when idle hidden).
      */
     getHitRect() {
         if (this.isVisuallyEmpty() || this._shouldHideWhenIdle())
             return { x: 0, y: CANVAS_HEIGHT, width: 0, height: 0 };
 
-        const cx = CANVAS_WIDTH / 2;
-        const padX = 3;
-        const padTop = 3;
-        const w = Math.min(CANVAS_WIDTH, Math.ceil((this.anim.halfW + padX) * 2));
-        const h = Math.min(CANVAS_HEIGHT, Math.max(14, Math.ceil(this.anim.peakH + padTop)));
         return {
-            x: Math.round(cx - w / 2),
-            y: Math.round(CANVAS_HEIGHT - h),
-            width: w,
-            height: h,
+            x: 0,
+            y: 0,
+            width: CANVAS_WIDTH,
+            height: CANVAS_HEIGHT,
         };
     }
 
     /**
-     * Exact point-in-curve check in logical canvas coordinates [0..320, 0..76].
+     * Exact point-in-tab check in logical coordinates [0..120, 0..16] matching tab-shape.svg.
      */
     isPointInsideCurve(lx, ly) {
-        if (this.isVisuallyEmpty() || ly < 0 || ly > CANVAS_HEIGHT)
+        if (this.isVisuallyEmpty() || this._shouldHideWhenIdle())
             return false;
-        const cx = CANVAS_WIDTH / 2;
-        const dx = Math.abs(lx - cx);
-        if (dx > this.anim.halfW)
+        if (lx < 0 || lx > CANVAS_WIDTH || ly < 0 || ly > CANVAS_HEIGHT)
             return false;
-        const lut = buildCurveTopYLut(cx, CANVAS_HEIGHT, this.anim.halfW, this.anim.peakH, lx - 0.5, 1, 1);
-        return ly >= lut[0] - 2;
+
+        // Flat top plateau [22..98] spans full height [0..16]; tapered shoulders slope to bottom edge
+        const shoulderW = 22;
+        if (lx >= shoulderW && lx <= CANVAS_WIDTH - shoulderW)
+            return true;
+
+        const distFromEdge = lx < shoulderW ? lx : (CANVAS_WIDTH - lx);
+        const u = clamp(distFromEdge / shoulderW, 0, 1);
+        const topY = CANVAS_HEIGHT * Math.pow(1 - u, 1.35);
+        return ly >= topY - 1.5;
     }
 
     /**

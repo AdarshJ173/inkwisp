@@ -1,12 +1,39 @@
-/* Inkwisp Dock: pure procedural OLED halftone canvas, zero idle chrome */
+/* Inkwisp Dock: compact 120x16 pure-black tapered bottom-edge hardware tab */
 .inkwisp-dock-paint-container {
+    background-color: transparent;
+    background-image: url("tab-shape.svg");
+    background-size: contain;
+    background-position: center bottom;
+    background-repeat: no-repeat;
+    border: none;
+    margin: 0;
+    padding: 0;
+}
+
+.inkwisp-dock-bars {
     background-color: transparent;
     border: none;
     margin: 0;
     padding: 0;
 }
 
-.inkwisp-dock-canvas {
+.inkwisp-dock-bar {
+    background-color: #ffffff;
+    border: none;
+    border-radius: 1px;
+    margin: 0;
+    padding: 0;
+}
+
+.inkwisp-dock-bars-transcribing .inkwisp-dock-bar {
+    background-color: rgba(255, 255, 255, 0.86);
+}
+
+.inkwisp-dock-bars-idle .inkwisp-dock-bar {
+    background-color: rgba(255, 255, 255, 0.36);
+}
+
+.inkwisp-dock-glyph {
     background-color: transparent;
     border: none;
     margin: 0;
@@ -20,24 +47,13 @@
     padding: 0;
 }
 
-/* Independent passive surgical recording dot pinned strictly during `listening` */
-.inkwisp-dock-rec-led {
-    background-color: #ff3b30;
-    border: none;
-    border-radius: 999px;
-    box-shadow: 0 0 8px 2px rgba(255, 59, 48, 0.56);
-    margin: 0;
-    padding: 0;
-}
-
-/* Compact low-key dark OLED error feedback pill shown strictly on `state === 'error'` */
+/* Compact low-key dark error feedback pill shown strictly on `state === 'error'` */
 .inkwisp-dock-error-pill {
-    background-color: rgba(8, 8, 10, 0.92);
-    color: rgba(255, 224, 222, 0.96);
-    border: 1px solid rgba(255, 69, 58, 0.44);
+    background-color: rgba(0, 0, 0, 0.94);
+    color: rgba(255, 232, 230, 0.96);
+    border: 1px solid rgba(255, 69, 58, 0.45);
     border-radius: 999px;
     font-size: 11px;
     font-weight: 500;
     padding: 3px 10px;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
 }

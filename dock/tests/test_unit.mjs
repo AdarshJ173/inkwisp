@@ -8,9 +8,12 @@
 import cairo from 'cairo';
 
 import {
+    BAR_COUNT,
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
     DockState,
+    MAX_BAR_HEIGHTS,
+    MIN_BAR_HEIGHTS,
     TARGETS,
     normalizeVisualState,
     resolveErrorFeedback,
@@ -67,52 +70,61 @@ test('state normalization covers all daemon aliases', () => {
     assert(normalizeVisualState('error') === 'error', 'error');
 });
 
-test('spring convergence reaches compact (~33% smaller) OLED geometry', () => {
-    assert(CANVAS_WIDTH === 320 && CANVAS_HEIGHT === 76, `compact canvas ${CANVAS_WIDTH}x${CANVAS_HEIGHT}`);
+test('compact 120x16 tab silhouette starts hidden and snaps cleanly on listening', () => {
+    assert(CANVAS_WIDTH === 120 && CANVAS_HEIGHT === 16, `compact tab ${CANVAS_WIDTH}x${CANVAS_HEIGHT}`);
+    assert(BAR_COUNT === 5, 'five equalizer bars');
     const s = new DockState({ nowMs: 0 });
     assert(s.idleVisibility === 'hidden', 'shipped default idleVisibility must be hidden');
     assert(s.isVisuallyEmpty(), 'default hidden idle must start visually empty');
     s.setState('listening', 0);
-    for (let t = 16; t <= 2000; t += 16)
-        s.step(t);
-    assert(Math.abs(s.anim.halfW - TARGETS.listening.halfW) < 0.5, `halfW=${s.anim.halfW}`);
-    assert(Math.abs(s.anim.peakH - (TARGETS.listening.peakH + 0.05 * 8)) < 0.8, `peakH=${s.anim.peakH}`);
-    assert(s.anim.cHi[0] > 253, 'white highlight converged');
+    s.step(16);
+    assert(s.anim.halfW === TARGETS.listening.halfW && s.anim.peakH === TARGETS.listening.peakH, 'exact 120x16 active bounds');
+    const bars = s.getBarHeights();
+    for (let i = 0; i < BAR_COUNT; i++)
+        assert(bars[i] >= MIN_BAR_HEIGHTS[i], `bar ${i} below fixed minimum: ${bars[i]}`);
 });
 
-test('real 24-bin and 8-bin audio frames mirror symmetrically and decay on silence', () => {
+test('real 24-bin and 8-bin audio frames drive 5 bars symmetrically and return to fixed minimum on silence', () => {
     const s = new DockState({ nowMs: 0 });
     s.setState('listening', 0);
     const bins24 = Array.from({ length: 24 }, (_, i) => Math.max(0, 1 - i / 24));
     s.setAudioFrame({ bins: bins24, rms: 0.4, energy: 0.8, speaking: true }, 100);
-    s.step(116);
-    const left = s.sampleAudio(0.25, 0.116);
-    const right = s.sampleAudio(0.75, 0.116);
-    const center = s.sampleAudio(0.5, 0.116);
+    s.step(133);
+    const left = s.sampleAudio(0.25, 0.133);
+    const right = s.sampleAudio(0.75, 0.133);
+    const center = s.sampleAudio(0.5, 0.133);
     assert(Math.abs(left - right) < 1e-6, `symmetry ${left} vs ${right}`);
     assert(center > left, `center ${center} should exceed outer ${left}`);
+    const barsLoud = Array.from(s.getBarHeights());
+    assert(barsLoud[2] > MIN_BAR_HEIGHTS[2] && barsLoud[2] <= MAX_BAR_HEIGHTS[2], `center bar pulsed: ${barsLoud[2]}`);
 
     // Dynamic resize to 8 bins works seamlessly
-    s.setAudioFrame({ bins: [0.9, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05, 0.02], rms: 0.3, energy: 0.6, speaking: true }, 150);
-    s.step(166);
-    assert(s.sampleAudio(0.5, 0.166) > 0.3, '8-bin interpolation active');
+    s.setAudioFrame({ bins: [0.9, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05, 0.02], rms: 0.3, energy: 0.6, speaking: true }, 166);
+    s.step(200);
+    assert(s.sampleAudio(0.5, 0.200) > 0.3, '8-bin interpolation active');
 
-    // Stale audio (>280ms) decays back down instead of freezing loud
-    for (let t = 500; t <= 1500; t += 16)
+    // Stale audio (>280ms) settles back to exact fixed minimum [3, 6, 10, 6, 3] and parks timer at 0% CPU
+    for (let t = 500; t <= 2000; t += 33)
         s.step(t);
-    assert(s.sampleAudio(0.5, 1.5) < 0.15, `stale audio should decay, got ${s.sampleAudio(0.5, 1.5)}`);
+    for (let i = 0; i < BAR_COUNT; i++)
+        assert(Math.abs(s.getBarHeights()[i] - MIN_BAR_HEIGHTS[i]) < 0.01, `bar ${i} settled to min ${MIN_BAR_HEIGHTS[i]}, got ${s.getBarHeights()[i]}`);
+    assert(s.recommendedIntervalMs(2000) === null, 'quiet listening parks timer while 5 bars stay pinned');
 });
 
-test('reduced motion snaps geometry immediately and parks timer (0% idle CPU)', () => {
+test('reduced motion shows static 5-bar tab and parks timer (0% CPU)', () => {
     const s = new DockState({ nowMs: 0, reducedMotion: true });
     assert(s.recommendedIntervalMs(0) === null, 'idle reduced motion must stop timer');
+    s.setState('listening', 50);
+    assert(!s.isVisuallyEmpty() && s.shouldBeVisible(), 'listening visible immediately in reduced motion');
+    for (let i = 0; i < BAR_COUNT; i++)
+        assert(s.getBarHeights()[i] === MIN_BAR_HEIGHTS[i], `static min bar ${i}`);
+    assert(s.recommendedIntervalMs(50) === null, 'listening reduced motion parks timer');
     s.setState('pasted', 100);
-    assert(s.anim.halfW === TARGETS.pasted.halfW, 'instant snap halfW');
-    assert(s.anim.peakH === TARGETS.pasted.peakH, 'instant snap peakH');
+    assert(s.anim.halfW === TARGETS.pasted.halfW && s.anim.peakH === TARGETS.pasted.peakH, 'instant snap pasted');
     assert(s.recommendedIntervalMs(100) === null, 'pasted reduced motion must stop timer');
 });
 
-test('hidden idle visibility leaves zero hit rect, zero ghost tail, and stops timer', () => {
+test('hidden idle visibility leaves zero hit rect, zero ghost tail, and stops timer immediately', () => {
     const s = new DockState({ nowMs: 0 });
     assert(s.idleVisibility === 'hidden', 'default hidden');
     assert(s.isVisuallyEmpty(), 'starts visually empty');
@@ -121,42 +133,25 @@ test('hidden idle visibility leaves zero hit rect, zero ghost tail, and stops ti
     const rect = s.getHitRect();
     assert(rect.width === 0 && rect.height === 0, 'hit rect empty when hidden');
 
-    // Toggling hidden -> subtle must mark shouldBeVisible BEFORE first step()
+    // Toggling hidden -> subtle marks shouldBeVisible immediately
     assert(s.setIdleVisibility('subtle'), 'switched to subtle');
     assert(s.shouldBeVisible(), 'shouldBeVisible true immediately on hidden->subtle');
     assert(s.setIdleVisibility('hidden'), 'switched back to hidden');
-    assert(!s.shouldBeVisible(), 'shouldBeVisible false again when still at 0');
+    assert(!s.shouldBeVisible(), 'shouldBeVisible false again when hidden');
 
-    // Becoming active immediately marks shouldBeVisible BEFORE first step()
+    // Becoming active immediately shows 120x16 hit rect
     s.setState('listening', 100);
     assert(s.shouldBeVisible(), 'shouldBeVisible true on frame 0 of listening');
-    s.step(116);
-    assert(s.recommendedIntervalMs(116) === 16, '60Hz active while listening');
-    assert(s.getHitRect().width > 0, 'hit rect active while listening');
+    assert(s.getHitRect().width === CANVAS_WIDTH && s.getHitRect().height === CANVAS_HEIGHT, '120x16 hit rect active');
 
-    // Returning to idle settles cleanly and stops timer on the VERY FIRST `!shouldBeVisible()` frame
-    // (simulating Clutter hiding _paintContainer and never invoking _onRepaint/step again).
+    // Returning to idle from active error+hover hides immediately with zero residual timer (0% CPU)
     s.setState('error', 500, { detail: 'no_speech_recognized' });
-    for (let t = 516; t <= 900; t += 16)
-        s.step(t);
     s.setHovered(true);
-    s.step(916);
     s.setState('idle', 920, { detail: null });
-
-    let hiddenAtMs = -1;
-    for (let t = 936; t <= 5000; t += 16) {
-        s.step(t);
-        if (!s.shouldBeVisible()) {
-            hiddenAtMs = t;
-            break; // Clutter hides actor here — ZERO further step() calls!
-        }
-    }
-    assert(hiddenAtMs > 920, 'hidden collapse reached !shouldBeVisible()');
-    assert(s.isVisuallyEmpty(), 'visually empty at exact hide frame');
-    assert(s.isSettled(), 'settled at exact hide frame (no invisible halfW/color tail)');
-    assert(s.anim.peakH === 0 && s.anim.horizonAlpha === 0 && s.anim.rimAlpha === 0, 'zero residual tails');
-    assert(s.getHitRect().width === 0 && s.getHitRect().height === 0, 'zero hit rect at exact hide frame');
-    assert(s.recommendedIntervalMs(hiddenAtMs) === null, 'timer parked immediately on first hide frame (0% CPU)');
+    assert(!s.shouldBeVisible(), 'hidden immediately on idle');
+    assert(s.isVisuallyEmpty() && s.isSettled(), 'visually empty and settled immediately');
+    assert(s.getHitRect().width === 0 && s.getHitRect().height === 0, 'zero hit rect on hidden idle');
+    assert(s.recommendedIntervalMs(920) === null, 'timer parked immediately (0% CPU)');
 });
 
 test('15s+ continuous listening hold persists across speech, silence, zero frames, and reduced motion', () => {
@@ -167,26 +162,25 @@ test('15s+ continuous listening hold persists across speech, silence, zero frame
     const speechBins = Array.from({ length: 24 }, (_, i) => Math.max(0.05, 0.85 - i * 0.03));
     const quietBins = new Array(24).fill(0);
 
-    for (let t = 16; t <= 15000; t += 16) {
+    for (let t = 33; t <= 15000; t += 33) {
         if (t <= 3000 || (t >= 11000 && t <= 14000)) {
             s.setAudioFrame({ bins: speechBins, rms: 0.35, energy: 0.72, speaking: true }, t);
         } else if (t > 3000 && t <= 7000) {
-            // 4s complete digital silence frames
             s.setAudioFrame({ bins: quietBins, rms: 0.0, energy: 0.0, speaking: false }, t);
         }
-        // 7000..11000ms and 14000..15000ms: zero audio frames at all (stale)
+        // 7000..11000ms and 14000..15000ms: zero audio frames at all (stalled)
         s.step(t);
 
-        if (t >= 400) {
-            assert(s.state === 'listening', `must remain listening at ${t}ms`);
-            assert(!s.isVisuallyEmpty(), `must stay visible at ${t}ms`);
-            assert(s.anim.peakH >= TARGETS.listening.peakH - 0.5, `peakH collapsed at ${t}ms: ${s.anim.peakH}`);
-            assert(s.getHitRect().width > 0 && s.getHitRect().height > 0, `hit rect vanished at ${t}ms`);
-            assert(s.recommendedIntervalMs(t) === 16, `60Hz timer dropped at ${t}ms`);
-        }
+        assert(s.state === 'listening', `must remain listening at ${t}ms`);
+        assert(s.shouldBeVisible() && !s.isVisuallyEmpty(), `must stay visible at ${t}ms`);
+        assert(s.anim.peakH === CANVAS_HEIGHT && s.anim.halfW === CANVAS_WIDTH / 2, `120x16 preserved at ${t}ms`);
+        assert(s.getHitRect().width === CANVAS_WIDTH && s.getHitRect().height === CANVAS_HEIGHT, `hit rect preserved at ${t}ms`);
+        const bars = s.getBarHeights();
+        for (let i = 0; i < BAR_COUNT; i++)
+            assert(bars[i] >= MIN_BAR_HEIGHTS[i], `bar ${i} dropped below min at ${t}ms: ${bars[i]}`);
     }
 
-    // Reduced-motion + hidden-idle hold stays snapped at full active peakH through silence & zero frames
+    // Reduced-motion + hidden-idle hold stays firmly visible with fixed minimum bars
     const sr = new DockState({ nowMs: 0, idleVisibility: 'hidden', reducedMotion: true });
     sr.setConnected(true, 0);
     sr.setState('listening', 0);
@@ -194,8 +188,9 @@ test('15s+ continuous listening hold persists across speech, silence, zero frame
         if (t <= 2000)
             sr.setAudioFrame({ bins: speechBins, rms: 0.3, energy: 0.6, speaking: true }, t);
         sr.step(t);
-        assert(sr.state === 'listening' && !sr.isVisuallyEmpty(), `reduced-motion visible at ${t}ms`);
-        assert(sr.anim.peakH >= TARGETS.listening.peakH, `reduced-motion peakH at ${t}ms: ${sr.anim.peakH}`);
+        assert(sr.state === 'listening' && sr.shouldBeVisible() && !sr.isVisuallyEmpty(), `reduced-motion visible at ${t}ms`);
+        for (let i = 0; i < BAR_COUNT; i++)
+            assert(sr.getBarHeights()[i] === MIN_BAR_HEIGHTS[i], `reduced-motion bar ${i} at ${t}ms`);
     }
 });
 
@@ -217,25 +212,79 @@ test('allowlisted error labels surface no_speech_recognized & microphone_silent 
     assert(s.getErrorLabel() === '', 'cleared back to idle');
 });
 
-test('subtle idle settles from 60Hz down to 15Hz low-power breathing', () => {
+test('subtle idle stays static at 0% CPU and transcribing paces gently at 30Hz', () => {
     const s = new DockState({ nowMs: 0, idleVisibility: 'subtle', reducedMotion: false });
-    s.setState('pasted', 0);
-    s.step(200);
-    s.setState('idle', 200);
-    assert(s.recommendedIntervalMs(216) === 16, '60Hz while collapsing to idle');
-    for (let t = 216; t <= 2500; t += 16)
-        s.step(t);
-    assert(s.isSettled(), 'settled back to idle');
-    assert(s.recommendedIntervalMs(2500) === 66, 'throttled to ~15Hz once settled in idle');
+    assert(s.shouldBeVisible() && !s.isVisuallyEmpty(), 'subtle idle visible');
+    assert(s.recommendedIntervalMs(0) === null, 'subtle idle requires 0Hz timer');
+    s.setState('transcribing', 100);
+    assert(s.recommendedIntervalMs(133) === 33, 'transcribing paces at ~30Hz');
+    s.setState('pasted', 300);
+    assert(s.recommendedIntervalMs(300) === null, 'pasted confirmation requires 0Hz timer');
 });
 
-test('curve hit test accepts center bell and rejects transparent outer corners', () => {
+test('unredirect inhibit is strictly balanced for unlocked active states only (restored on idle/lock/disconnect)', () => {
+    const s = new DockState({ nowMs: 0, idleVisibility: 'hidden' });
+    let disabledCount = 0;
+    let enabledCount = 0;
+    let isDisabled = false;
+    const sync = (locked = false) => {
+        const want = s.shouldDisableUnredirect(locked);
+        if (want === isDisabled)
+            return;
+        if (want) {
+            disabledCount++;
+            isDisabled = true;
+        } else {
+            enabledCount++;
+            isDisabled = false;
+        }
+    };
+
+    // Idle (hidden or subtle, hovered or not) never inhibits unredirect
+    sync(false);
+    assert(!isDisabled && disabledCount === 0, 'hidden idle leaves unredirect untouched');
+    s.setIdleVisibility('subtle');
+    s.setHovered(true);
+    sync(false);
+    assert(!isDisabled && disabledCount === 0, 'subtle idle + hover leaves unredirect untouched');
+    s.setIdleVisibility('hidden');
+    s.setHovered(false);
+
+    // Active listening disables unredirect even when fullscreenActive is false
+    s.setConnected(true, 10);
+    s.setState('listening', 10);
+    sync(false);
+    assert(isDisabled && disabledCount === 1 && enabledCount === 0, 'listening inhibits unredirect without fullscreen flag');
+
+    // Screen lock restores immediately
+    sync(true);
+    assert(!isDisabled && disabledCount === 1 && enabledCount === 1, 'screen lock restores unredirect');
+
+    // Unlocked active transcribing re-inhibits; idle restores cleanly
+    s.setState('transcribing', 20);
+    sync(false);
+    assert(isDisabled && disabledCount === 2 && enabledCount === 1, 'transcribing inhibits unredirect');
+    s.setState('idle', 30);
+    sync(false);
+    assert(!isDisabled && disabledCount === 2 && enabledCount === 2, 'idle restores unredirect');
+
+    // Disconnect while listening resets to idle and restores cleanly
+    s.setState('listening', 40);
+    sync(false);
+    assert(isDisabled && disabledCount === 3 && enabledCount === 2, 're-inhibited on listening');
+    s.setConnected(false, 50);
+    sync(false);
+    assert(s.state === 'idle' && !isDisabled && disabledCount === 3 && enabledCount === 3, 'disconnect restores unredirect');
+});
+
+test('tapered tab hit test accepts flat plateau and rejects outer shoulder corners', () => {
     const s = new DockState({ nowMs: 0, reducedMotion: true });
     s.setState('listening', 0);
-    assert(s.isPointInsideCurve(CANVAS_WIDTH / 2, CANVAS_HEIGHT - 10), 'center bottom inside');
-    assert(!s.isPointInsideCurve(10, 10), 'top-left transparent corner outside');
-    assert(!s.isPointInsideCurve(CANVAS_WIDTH - 10, 10), 'top-right transparent corner outside');
-    assert(!s.isPointInsideCurve(20, CANVAS_HEIGHT - 5), 'far left outside halfW');
+    assert(s.isPointInsideCurve(CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2), 'center plateau inside');
+    assert(s.isPointInsideCurve(CANVAS_WIDTH / 2, 1), 'flat top inside');
+    assert(!s.isPointInsideCurve(2, 1), 'top-left outer transparent corner outside');
+    assert(!s.isPointInsideCurve(CANVAS_WIDTH - 2, 1), 'top-right outer transparent corner outside');
+    assert(s.isPointInsideCurve(6, CANVAS_HEIGHT - 1), 'bottom tapered shoulder inside');
 });
 
 test('terminal classifier detects Ptyxis and common Linux terminals accurately', () => {
@@ -397,43 +446,42 @@ test('protocol message builders match locked Inkwisp schema', () => {
     assert(rep.op === 'deliver_reply' && rep.req_id === 'r9' && rep.chord === 'ctrl+shift+v', 'deliver_reply');
 });
 
-test('headless Cairo renderer draws non-empty pixels for active states and zero pixels for hidden idle', () => {
+test('headless Cairo renderer & glyph helper draw cleanly for all active states and empty hidden idle', () => {
     const renderer = new DockRenderer();
     const dpr = 2;
     const w = CANVAS_WIDTH * dpr;
     const h = CANVAS_HEIGHT * dpr;
 
-    // 1. Default hidden idle renders 100% transparent surface (zero ghost line)
+    // 1. Default hidden idle renders 100% transparent surface
     const hiddenIdle = new DockState({ nowMs: 0 });
     const hiddenTiming = hiddenIdle.step(100);
     const hiddenSurf = new cairo.ImageSurface(cairo.Format.ARGB32, w, h);
     const hcr = new cairo.Context(hiddenSurf);
-    renderer.render(hcr, w, h, dpr, hiddenIdle, hiddenTiming, dpr);
+    renderer.render(hcr, w, h, dpr, hiddenIdle, hiddenTiming);
     hcr.$dispose();
     assert(hiddenIdle.isVisuallyEmpty(), 'hidden idle stays visually empty');
 
-    // 2. All 6 visual states (with idle explicitly in subtle mode) render cleanly at 2x and logical-2x
+    // 2. All 6 visual states render cleanly at 2x
     for (const st of ['idle', 'listening', 'transcribing', 'pasted', 'copied', 'error']) {
         const s = new DockState({ nowMs: 0, idleVisibility: 'subtle', simulationMode: true });
         s.setState(st, 0);
         const timing = s.step(400);
         const surf = new cairo.ImageSurface(cairo.Format.ARGB32, w, h);
         const cr = new cairo.Context(surf);
-        renderer.render(cr, w, h, dpr, s, timing, dpr, { drawListeningDot: st !== 'listening' });
+        renderer.render(cr, w, h, dpr, s, timing);
         cr.$dispose();
         assert(surf.getWidth() === w && surf.getHeight() === h, `surface ${st}`);
         assert(s.getAccessibleLabel().includes('Inkwisp Dock'), `a11y label ${st}`);
     }
 
-    // 3. Logical-surface 2x mode (coordScale=1, pixelDensity=2, as in GNOME Shell 51 layout-mode=1)
-    const ls = new DockState({ nowMs: 0, simulationMode: true });
-    ls.setState('listening', 0);
-    const lt = ls.step(400);
-    const lSurf = new cairo.ImageSurface(cairo.Format.ARGB32, CANVAS_WIDTH, CANVAS_HEIGHT);
-    const lcr = new cairo.Context(lSurf);
-    renderer.render(lcr, CANVAS_WIDTH, CANVAS_HEIGHT, 1, ls, lt, 2);
-    lcr.$dispose();
-    assert(lSurf.getWidth() === CANVAS_WIDTH && lSurf.getHeight() === CANVAS_HEIGHT, 'logical 2x surface');
+    // 3. Dedicated compact status micro-glyph surface (28x14 logical @ 2x)
+    for (const st of ['pasted', 'copied', 'error']) {
+        const gSurf = new cairo.ImageSurface(cairo.Format.ARGB32, 56, 28);
+        const gcr = new cairo.Context(gSurf);
+        renderer.renderGlyph(gcr, 56, 28, dpr, st);
+        gcr.$dispose();
+        assert(gSurf.getWidth() === 56 && gSurf.getHeight() === 28, `glyph ${st}`);
+    }
 });
 
 print(`\nSummary: ${passed} passed, ${failed} failed`);
