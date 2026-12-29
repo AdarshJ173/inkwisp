@@ -21,6 +21,7 @@ import {
 import { DockRenderer } from '../gnome-extension/inkwisp-dock@inkwisp.app/renderer.js';
 
 const outDir = ARGV[0] || '/tmp/inkwisp-dock-previews';
+const publishPath = ARGV[1] || '';
 GLib.mkdir_with_parents(outDir, 0o755);
 
 const DPR = 2;
@@ -39,6 +40,7 @@ const SAMPLE_SPEECH_BINS = [
 const CASES = [
     {
         id: 'idle',
+        publicLabel: 'Idle',
         label: 'IDLE (SUBTLE RESTING NOTCH)',
         state: 'idle',
         reducedMotion: false,
@@ -46,6 +48,7 @@ const CASES = [
     },
     {
         id: 'listening',
+        publicLabel: 'Listening',
         label: 'LISTENING (REAL 24-BIN WAVEFORM)',
         state: 'listening',
         reducedMotion: false,
@@ -55,6 +58,7 @@ const CASES = [
     },
     {
         id: 'transcribing',
+        publicLabel: 'Transcribing',
         label: 'TRANSCRIBING (WARM SWEEP BEAM)',
         state: 'transcribing',
         reducedMotion: false,
@@ -62,6 +66,7 @@ const CASES = [
     },
     {
         id: 'pasted',
+        publicLabel: 'Copied and pasted',
         label: 'PASTED + COPIED (EMERALD CHECK)',
         state: 'pasted',
         reducedMotion: false,
@@ -69,6 +74,7 @@ const CASES = [
     },
     {
         id: 'copied',
+        publicLabel: 'Copied only',
         label: 'COPIED ONLY (ICE-CYAN CLIPBOARD)',
         state: 'copied',
         reducedMotion: false,
@@ -76,6 +82,7 @@ const CASES = [
     },
     {
         id: 'error',
+        publicLabel: 'Error',
         label: 'ERROR (CRIMSON MICRO-CROSS)',
         state: 'error',
         reducedMotion: false,
@@ -204,6 +211,90 @@ scr.$dispose();
 
 const stripPath = GLib.build_filenamev([outDir, 'preview_strip.png']);
 sheet.writeToPNG(stripPath);
+
+// 3b. Optional clean human-facing 6-state contact sheet on neutral gray backdrop
+// (shows exact OLED black silhouette emerging flush from the bottom edge, zero debug jargon)
+if (publishPath) {
+    const pubDir = GLib.path_get_dirname(publishPath);
+    GLib.mkdir_with_parents(pubDir, 0o755);
+
+    const publicItems = renderedSurfaces.filter(item => Boolean(item.spec.publicLabel));
+    const pCols = 2;
+    const pRows = Math.ceil(publicItems.length / pCols);
+    const pPad = 32;
+    const pLabelH = 38;
+    const pRadius = 14;
+    const pCardW = W;
+    const pCardH = H;
+    const pSheetW = pPad + pCols * (pCardW + pPad);
+    const pSheetH = pPad + pRows * (pCardH + pLabelH + pPad);
+
+    const pubSurf = new cairo.ImageSurface(cairo.Format.ARGB32, pSheetW, pSheetH);
+    const pcr = new cairo.Context(pubSurf);
+
+    // Clean neutral studio gray outer backdrop
+    pcr.setSourceRGB(24 / 255, 25 / 255, 29 / 255);
+    pcr.paint();
+
+    const traceRoundRect = (ctx, rx, ry, rw, rh, rad) => {
+        ctx.newPath();
+        ctx.moveTo(rx + rad, ry);
+        ctx.lineTo(rx + rw - rad, ry);
+        ctx.arc(rx + rw - rad, ry + rad, rad, -Math.PI / 2, 0);
+        ctx.lineTo(rx + rw, ry + rh - rad);
+        ctx.arc(rx + rw - rad, ry + rh - rad, rad, 0, Math.PI / 2);
+        ctx.lineTo(rx + rad, ry + rh);
+        ctx.arc(rx + rad, ry + rh - rad, rad, Math.PI / 2, Math.PI);
+        ctx.lineTo(rx, ry + rad);
+        ctx.arc(rx + rad, ry + rad, rad, Math.PI, Math.PI * 1.5);
+        ctx.closePath();
+    };
+
+    for (let i = 0; i < publicItems.length; i++) {
+        const col = i % pCols;
+        const row = Math.floor(i / pCols);
+        const x = pPad + col * (pCardW + pPad);
+        const y = pPad + row * (pCardH + pLabelH + pPad);
+        const { spec, surface } = publicItems[i];
+
+        // Simple readable human label above each state card
+        pcr.setSourceRGBA(0.88, 0.89, 0.92, 1.0);
+        pcr.selectFontFace('sans-serif', cairo.FontSlant.NORMAL, cairo.FontWeight.NORMAL);
+        pcr.setFontSize(22);
+        pcr.moveTo(x + 4, y + 25);
+        pcr.showText(spec.publicLabel);
+
+        const cardY = y + pLabelH;
+
+        // Neutral medium-dark gray viewport backdrop inside card so the true OLED #030304 curved
+        // silhouette emerging flush from the bottom edge is unmistakably visible
+        pcr.save();
+        traceRoundRect(pcr, x, cardY, pCardW, pCardH, pRadius);
+        pcr.clip();
+
+        const bgGrad = new cairo.LinearGradient(x, cardY, x, cardY + pCardH);
+        bgGrad.addColorStopRGB(0, 44 / 255, 46 / 255, 52 / 255);
+        bgGrad.addColorStopRGB(1, 34 / 255, 36 / 255, 42 / 255);
+        pcr.setSource(bgGrad);
+        pcr.rectangle(x, cardY, pCardW, pCardH);
+        pcr.fill();
+
+        // Composite actual untouched transparent OLED dock surface flush at bottom of card
+        pcr.setSourceSurface(surface, x, cardY);
+        pcr.paint();
+        pcr.restore();
+
+        // Subtle crisp card hairline border
+        traceRoundRect(pcr, x + 0.5, cardY + 0.5, pCardW - 1, pCardH - 1, pRadius);
+        pcr.setSourceRGBA(1, 1, 1, 0.14);
+        pcr.setLineWidth(1.5);
+        pcr.stroke();
+    }
+    pcr.$dispose();
+
+    pubSurf.writeToPNG(publishPath);
+    print(`Published human-facing 6-state preview: ${publishPath}`);
+}
 
 // 4. Real GJS + Cairo CPU / frame-time benchmark at 2x HiDPI (960x220 device px)
 function benchState(name, spec, iterations = 300) {
