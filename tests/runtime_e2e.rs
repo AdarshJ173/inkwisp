@@ -1,0 +1,928 @@
+//! End-to-end deterministic runtime integration tests for `inkwisp`.
+//!
+//! Strictly hardware-free:
+//! - Uses synthetic `AudioCaptureBackend` implementations (zero real microphone access).
+//! - Uses a local mock `inkwisp-engine` child speaking `engine/PROTOCOL.md` v1 over stdin/stdout.
+//! - Uses a mock dock subscriber over an isolated temp Unix socket (zero live keystrokes/clipboard).
+
+use inkwisp::audio::{AudioCaptureBackend, AudioError, CaptureGuard};
+use inkwisp::config::Config;
+use inkwisp::daemon::DaemonRuntime;
+use inkwisp::ipc::InstanceLock;
+use inkwisp::protocol::{CommandReply, DaemonEvent, DeliverAction, DockState, PasteChord};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::mpsc;
+use tokio::time;
+
+static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempHarness {
+    dir: PathBuf,
+    sock_path: PathBuf,
+    lock_path: PathBuf,
+    config_path: PathBuf,
+    worker_path: PathBuf,
+    spawn_log_path: PathBuf,
+}
+
+impl TempHarness {
+    fn new(name: &str, infer_delay_ms: u64, reply_text: &str) -> Self {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "inkwisp-e2e-{}-{}-{}",
+            name,
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let sock_path = dir.join("control.sock");
+        let lock_path = dir.join("inkwisp.lock");
+        let config_path = dir.join("config.toml");
+        let worker_path = dir.join("mock-inkwisp-engine.py");
+        let spawn_log_path = dir.join("spawns.log");
+
+        // Mock worker speaking exact `engine/PROTOCOL.md` v1 over stdin/stdout.
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+spawn_log = {spawn_log:?}
+with open(spawn_log, "a", encoding="utf-8") as f:
+    f.write(f"{{os.getpid()}}\n")
+
+infer_delay_s = {delay_ms} / 1000.0
+reply_text = {reply_text:?}
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+emit({{
+    "event": "ready",
+    "protocol_version": 1,
+    "model_id": "mock/cohere-transcribe-2.0-nano",
+    "device": "cpu",
+    "provider": "MockExecutionProvider",
+    "quantization": "int8",
+    "capabilities": {{"cancel": True, "unload": True, "max_pcm_bytes": 16000 * 2 * 600}}
+}})
+
+stdin = sys.stdin.buffer
+while True:
+    raw_line = stdin.readline()
+    if not raw_line:
+        break
+    msg = json.loads(raw_line.decode("utf-8"))
+    op = msg.get("op")
+    req_id = msg.get("id", 0)
+    if op == "transcribe_pcm":
+        pcm_bytes = int(msg.get("pcm_bytes", 0))
+        payload = bytearray()
+        while len(payload) < pcm_bytes:
+            chunk = stdin.read(pcm_bytes - len(payload))
+            if not chunk:
+                break
+            payload.extend(chunk)
+        if infer_delay_s > 0:
+            time.sleep(infer_delay_s)
+        audio_s = (len(payload) / 2.0) / 16000.0
+        emit({{
+            "id": req_id,
+            "ok": True,
+            "text": reply_text,
+            "audio_s": audio_s,
+            "infer_ms": round(infer_delay_s * 1000.0 + 1.5, 2),
+            "chunks": 1 if pcm_bytes > 0 else 0
+        }})
+    elif op == "health":
+        emit({{"id": req_id, "ok": True, "ready": True, "model_id": "mock/cohere-transcribe-2.0-nano", "device": "cpu", "provider": "MockExecutionProvider", "quantization": "int8"}})
+    elif op == "cancel":
+        emit({{"id": req_id, "ok": True}})
+    elif op == "unload":
+        emit({{"id": req_id, "ok": True}})
+    elif op == "shutdown":
+        emit({{"id": req_id, "ok": True}})
+        break
+    else:
+        emit({{"id": req_id, "ok": False, "error": f"unknown op: {{op}}"}})
+"#,
+            spawn_log = spawn_log_path.to_string_lossy(),
+            delay_ms = infer_delay_ms,
+            reply_text = reply_text
+        );
+        fs::write(&worker_path, script).expect("write mock worker");
+        fs::set_permissions(&worker_path, fs::Permissions::from_mode(0o755))
+            .expect("chmod mock worker");
+
+        Self {
+            dir,
+            sock_path,
+            lock_path,
+            config_path,
+            worker_path,
+            spawn_log_path,
+        }
+    }
+
+    fn base_config(&self) -> Config {
+        let mut cfg = Config::default();
+        cfg.engine.command = Some(self.worker_path.to_string_lossy().to_string());
+        cfg.engine.cancel_grace_ms = 120;
+        cfg.delivery.auto_idle_ms = 120;
+        cfg.delivery.cancel_idle_ms = 80;
+        cfg.delivery.deliver_timeout_ms = 1500;
+        cfg.audio.speech_rms_threshold = 0.005;
+        cfg
+    }
+
+    fn spawn_count(&self) -> usize {
+        fs::read_to_string(&self.spawn_log_path)
+            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+            .unwrap_or(0)
+    }
+}
+
+impl Drop for TempHarness {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Generate a 16 kHz mono 440 Hz tone PCM16 frame clearly above speech RMS threshold.
+fn synthetic_speech_frame(samples: usize) -> Vec<i16> {
+    (0..samples)
+        .map(|i| {
+            let phase = 2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 16_000.0;
+            (phase.sin() * 9000.0) as i16
+        })
+        .collect()
+}
+
+/// Write a standard PCM16 16 kHz mono WAV file for offline `transcribe_file` tests.
+fn write_pcm16_wav(path: &Path, samples: &[i16]) {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let mut f = fs::File::create(path).expect("create wav");
+    f.write_all(b"RIFF").unwrap();
+    f.write_all(&riff_size.to_le_bytes()).unwrap();
+    f.write_all(b"WAVE").unwrap();
+    f.write_all(b"fmt ").unwrap();
+    f.write_all(&16u32.to_le_bytes()).unwrap();
+    f.write_all(&1u16.to_le_bytes()).unwrap(); // PCM
+    f.write_all(&1u16.to_le_bytes()).unwrap(); // mono
+    f.write_all(&16_000u32.to_le_bytes()).unwrap(); // sample rate
+    f.write_all(&32_000u32.to_le_bytes()).unwrap(); // byte rate
+    f.write_all(&2u16.to_le_bytes()).unwrap(); // block align
+    f.write_all(&16u16.to_le_bytes()).unwrap(); // bits per sample
+    f.write_all(b"data").unwrap();
+    f.write_all(&data_bytes.to_le_bytes()).unwrap();
+    for s in samples {
+        f.write_all(&s.to_le_bytes()).unwrap();
+    }
+}
+
+/// Failing mock audio backend simulating missing / inaccessible microphone.
+struct FailingAudioBackend {
+    attempts: Arc<AtomicUsize>,
+}
+
+impl AudioCaptureBackend for FailingAudioBackend {
+    fn start_capture(&self, _pcm_tx: mpsc::Sender<Vec<i16>>) -> Result<CaptureGuard, AudioError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        Err(AudioError::Stream("no default PipeWire source".to_string()))
+    }
+}
+
+/// Scriptable mock audio backend tracking exact active-mic count and supporting midstream disconnect.
+struct ScriptedAudioBackend {
+    active: Arc<AtomicUsize>,
+    frames_before_disconnect: Option<usize>,
+    frame_interval_ms: u64,
+    burst_frames: usize,
+}
+
+impl ScriptedAudioBackend {
+    fn continuous(frame_interval_ms: u64) -> (Arc<Self>, Arc<AtomicUsize>) {
+        let active = Arc::new(AtomicUsize::new(0));
+        let b = Arc::new(Self {
+            active: Arc::clone(&active),
+            frames_before_disconnect: None,
+            frame_interval_ms,
+            burst_frames: 0,
+        });
+        (b, active)
+    }
+
+    fn disconnect_after(frames: usize, frame_interval_ms: u64) -> (Arc<Self>, Arc<AtomicUsize>) {
+        let active = Arc::new(AtomicUsize::new(0));
+        let b = Arc::new(Self {
+            active: Arc::clone(&active),
+            frames_before_disconnect: Some(frames),
+            frame_interval_ms,
+            burst_frames: 0,
+        });
+        (b, active)
+    }
+
+    fn burst(burst_frames: usize) -> (Arc<Self>, Arc<AtomicUsize>) {
+        let active = Arc::new(AtomicUsize::new(0));
+        let b = Arc::new(Self {
+            active: Arc::clone(&active),
+            frames_before_disconnect: None,
+            frame_interval_ms: 1,
+            burst_frames,
+        });
+        (b, active)
+    }
+}
+
+impl AudioCaptureBackend for ScriptedAudioBackend {
+    fn start_capture(&self, pcm_tx: mpsc::Sender<Vec<i16>>) -> Result<CaptureGuard, AudioError> {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_bg = Arc::clone(&stopped);
+        let active_guard = Arc::clone(&self.active);
+        let disconnect_limit = self.frames_before_disconnect;
+        let interval_ms = self.frame_interval_ms;
+        let burst = self.burst_frames;
+
+        std::thread::spawn(move || {
+            let mut sent = 0usize;
+            if burst > 0 {
+                let frame = synthetic_speech_frame(320);
+                for _ in 0..burst {
+                    if stopped_bg.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let _ = pcm_tx.try_send(frame.clone());
+                    sent += 1;
+                }
+            }
+            while !stopped_bg.load(Ordering::Acquire) {
+                if let Some(limit) = disconnect_limit {
+                    if sent >= limit {
+                        // Drop `pcm_tx` unexpectedly to simulate unplugged mic / PipeWire disconnect.
+                        drop(pcm_tx);
+                        return;
+                    }
+                }
+                let frame = synthetic_speech_frame(320); // 20 ms at 16 kHz
+                if pcm_tx.blocking_send(frame).is_err() {
+                    return;
+                }
+                sent += 1;
+                std::thread::sleep(Duration::from_millis(interval_ms));
+            }
+        });
+
+        Ok(CaptureGuard::new(Box::new(move || {
+            if !stopped.swap(true, Ordering::SeqCst) {
+                active_guard.fetch_sub(1, Ordering::SeqCst);
+            }
+        })))
+    }
+}
+
+async fn wait_for_socket(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if path.exists() && UnixStream::connect(path).await.is_ok() {
+            return;
+        }
+        time::sleep(Duration::from_millis(15)).await;
+    }
+    panic!("daemon socket never appeared at {}", path.display());
+}
+
+async fn send_cli_req(sock: &Path, json_line: &str) -> CommandReply {
+    let mut stream = UnixStream::connect(sock).await.expect("connect cli");
+    stream
+        .write_all(format!("{json_line}\n").as_bytes())
+        .await
+        .unwrap();
+    stream.flush().await.unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    serde_json::from_str(&line).expect("parse CommandReply")
+}
+
+struct MockDock {
+    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    writer: tokio::net::unix::OwnedWriteHalf,
+}
+
+impl MockDock {
+    async fn connect_and_subscribe(sock: &Path) -> Self {
+        let stream = UnixStream::connect(sock).await.expect("connect dock");
+        let (r, mut w) = stream.into_split();
+        w.write_all(
+            br#"{"op":"subscribe","role":"dock","protocol_version":1,"spectrum_bins":24,"capabilities":{"focus":true,"clipboard":true,"paste_chord":true,"hotkey":"<Super><Alt>v"}}"#,
+        )
+        .await
+        .unwrap();
+        w.write_all(b"\n").await.unwrap();
+        w.flush().await.unwrap();
+
+        let mut dock = Self {
+            reader: BufReader::new(r),
+            writer: w,
+        };
+        // Consume Subscribed + initial Idle State + Health.
+        let mut saw_sub = false;
+        let mut saw_idle = false;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !(saw_sub && saw_idle) && Instant::now() < deadline {
+            if let Some(ev) = dock.next_event_timeout(Duration::from_millis(500)).await {
+                match ev {
+                    DaemonEvent::Subscribed { ok: true, .. } => saw_sub = true,
+                    DaemonEvent::State {
+                        state: DockState::Idle,
+                        ..
+                    } => saw_idle = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_sub && saw_idle, "dock handshake must complete cleanly");
+        dock
+    }
+
+    async fn send_raw(&mut self, json_line: &str) {
+        self.writer
+            .write_all(format!("{json_line}\n").as_bytes())
+            .await
+            .unwrap();
+        self.writer.flush().await.unwrap();
+    }
+
+    async fn next_event_timeout(&mut self, timeout: Duration) -> Option<DaemonEvent> {
+        let mut line = String::new();
+        match time::timeout(timeout, self.reader.read_line(&mut line)).await {
+            Ok(Ok(n)) if n > 0 => serde_json::from_str(&line).ok(),
+            _ => None,
+        }
+    }
+}
+
+async fn shutdown_daemon(sock: &Path, handle: tokio::task::JoinHandle<Result<(), inkwisp::daemon::DaemonError>>) {
+    let _ = send_cli_req(sock, r#"{"op":"shutdown"}"#).await;
+    let res = time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("daemon shutdown timeout")
+        .expect("daemon join");
+    assert!(res.is_ok(), "daemon must exit cleanly: {res:?}");
+}
+
+#[tokio::test]
+async fn missing_mic_emits_error_without_stale_listening_and_zero_active_mic() {
+    let h = TempHarness::new("missing-mic", 0, "unused");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let backend = Arc::new(FailingAudioBackend {
+        attempts: Arc::clone(&attempts),
+    });
+
+    let rt = DaemonRuntime::new(
+        h.base_config(),
+        h.config_path.clone(),
+        h.sock_path.clone(),
+        backend,
+    );
+    let lock_path = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lock_path, false).await });
+    wait_for_socket(&h.sock_path).await;
+
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+    dock.send_raw(
+        r#"{"op":"start","source":"hotkey","focus":{"window_id":101,"wm_class":"Ptyxis","app_id":"org.gnome.Ptyxis","pid":10,"is_terminal":true,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_shift_v","target_key":"win:101:vte"}}"#,
+    )
+    .await;
+
+    let mut states = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(250)).await {
+            if let DaemonEvent::State { state, detail, .. } = ev {
+                states.push((state, detail));
+                if state == DockState::Idle {
+                    break;
+                }
+            }
+        }
+    }
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(
+        !states.iter().any(|(s, _)| *s == DockState::Listening),
+        "missing mic must NEVER emit a stale Listening state: {states:?}"
+    );
+    assert!(
+        states.iter().any(|(s, d)| {
+            *s == DockState::Error && d.as_deref() == Some("audio_capture_failed")
+        }),
+        "expected Error(audio_capture_failed), got {states:?}"
+    );
+    assert_eq!(
+        states.last().map(|(s, _)| *s),
+        Some(DockState::Idle),
+        "must auto-idle after Error: {states:?}"
+    );
+
+    shutdown_daemon(&h.sock_path, handle).await;
+}
+
+#[tokio::test]
+async fn midstream_mic_disconnect_transitions_to_error_with_zero_active_mic() {
+    let h = TempHarness::new("midstream-disc", 0, "should not deliver");
+    let (backend, active) = ScriptedAudioBackend::disconnect_after(5, 10);
+
+    let rt = DaemonRuntime::new(
+        h.base_config(),
+        h.config_path.clone(),
+        h.sock_path.clone(),
+        backend,
+    );
+    let lock_path = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lock_path, false).await });
+    wait_for_socket(&h.sock_path).await;
+
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+    dock.send_raw(
+        r#"{"op":"start","source":"hotkey","focus":{"window_id":202,"wm_class":"org.gnome.TextEditor","app_id":"org.gnome.TextEditor","pid":20,"is_terminal":false}}"#,
+    )
+    .await;
+
+    let mut saw_listening = false;
+    let mut saw_audio = false;
+    let mut saw_disconnect_error = false;
+    let mut saw_auto_idle = false;
+    let mut saw_deliver = false;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(250)).await {
+            match ev {
+                DaemonEvent::Audio { bins, .. } => {
+                    assert_eq!(bins.len(), 24);
+                    saw_audio = true;
+                }
+                DaemonEvent::Deliver { .. } => saw_deliver = true,
+                DaemonEvent::State { state, detail, .. } => match state {
+                    DockState::Listening => saw_listening = true,
+                    DockState::Error if detail.as_deref() == Some("audio_stream_disconnected") => {
+                        saw_disconnect_error = true;
+                    }
+                    DockState::Idle if saw_disconnect_error => {
+                        saw_auto_idle = true;
+                        break;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
+    assert!(saw_listening, "expected Listening before disconnect");
+    assert!(saw_audio, "expected Audio spectrum frames before disconnect");
+    assert!(
+        saw_disconnect_error,
+        "expected Error(audio_stream_disconnected) on midstream disconnect"
+    );
+    assert!(saw_auto_idle, "expected auto-idle after midstream disconnect");
+    assert!(!saw_deliver, "midstream disconnect must not blindly deliver");
+    assert_eq!(
+        active.load(Ordering::SeqCst),
+        0,
+        "no active mic capture may remain after midstream disconnect"
+    );
+
+    shutdown_daemon(&h.sock_path, handle).await;
+}
+
+#[tokio::test]
+async fn short_tap_and_inflight_stale_cancellation_never_deliver_and_stop_mic() {
+    let h = TempHarness::new("cancel-stale", 250, "late stale transcript");
+    let (backend, active) = ScriptedAudioBackend::continuous(15);
+
+    let rt = DaemonRuntime::new(
+        h.base_config(),
+        h.config_path.clone(),
+        h.sock_path.clone(),
+        backend,
+    );
+    let lock_path = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lock_path, true).await });
+    wait_for_socket(&h.sock_path).await;
+
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+
+    // 1. Copilot short-tap provisional start -> cancel within 30 ms.
+    dock.send_raw(
+        r#"{"op":"start","source":"copilot","focus":{"window_id":301,"wm_class":"org.gnome.TextEditor","app_id":"org.gnome.TextEditor","pid":30,"is_terminal":false}}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(30)).await;
+    dock.send_raw(r#"{"op":"cancel","source":"copilot","reason":"short_tap"}"#)
+        .await;
+
+    let mut saw_short_tap_cancel = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(200)).await {
+            match ev {
+                DaemonEvent::Deliver { .. } => panic!("short tap must never deliver"),
+                DaemonEvent::State {
+                    state: DockState::Cancelled,
+                    detail,
+                    ..
+                } if detail.as_deref() == Some("short_tap") => {
+                    saw_short_tap_cancel = true;
+                }
+                DaemonEvent::State {
+                    state: DockState::Idle,
+                    ..
+                } if saw_short_tap_cancel => break,
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_short_tap_cancel);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+
+    // 2. Start session 2 -> record speech -> stop -> cancel WHILE engine inference is in flight (250ms).
+    dock.send_raw(
+        r#"{"op":"start","source":"copilot","focus":{"window_id":301,"wm_class":"org.gnome.TextEditor","app_id":"org.gnome.TextEditor","pid":30,"is_terminal":false}}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(120)).await;
+    dock.send_raw(r#"{"op":"stop","source":"copilot"}"#).await;
+
+    // Wait until Transcribing is observed, then immediately cancel!
+    let mut saw_transcribing = false;
+    let deadline2 = Instant::now() + Duration::from_secs(2);
+    while !saw_transcribing && Instant::now() < deadline2 {
+        if let Some(DaemonEvent::State {
+            state: DockState::Transcribing,
+            ..
+        }) = dock.next_event_timeout(Duration::from_millis(200)).await
+        {
+            saw_transcribing = true;
+        }
+    }
+    assert!(saw_transcribing);
+    assert_eq!(
+        active.load(Ordering::SeqCst),
+        0,
+        "mic must stop immediately on stop -> transcribing"
+    );
+
+    dock.send_raw(r#"{"op":"cancel","reason":"user_cancel"}"#)
+        .await;
+
+    // Drain events past the 250ms mock inference delay and assert ZERO Deliver ever arrives!
+    let mut saw_cancel2 = false;
+    let drain_until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < drain_until {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(100)).await {
+            match ev {
+                DaemonEvent::Deliver { .. } => {
+                    panic!("cancelled in-flight session must NEVER emit a stale Deliver!")
+                }
+                DaemonEvent::State {
+                    state: DockState::Cancelled,
+                    ..
+                } => saw_cancel2 = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_cancel2);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+
+    shutdown_daemon(&h.sock_path, handle).await;
+}
+
+#[tokio::test]
+async fn screen_lock_and_shutdown_stop_mic_immediately_with_zero_delivery() {
+    let h = TempHarness::new("lock-shutdown", 0, "must never leak");
+    let (backend, active) = ScriptedAudioBackend::continuous(15);
+
+    let rt = DaemonRuntime::new(
+        h.base_config(),
+        h.config_path.clone(),
+        h.sock_path.clone(),
+        backend,
+    );
+    let lock_path = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lock_path, false).await });
+    wait_for_socket(&h.sock_path).await;
+
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+
+    // Part A: Screen lock mid-recording cancels completely and closes mic immediately.
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":401,"wm_class":"Ptyxis","app_id":"org.gnome.Ptyxis","pid":40,"is_terminal":true}}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(active.load(Ordering::SeqCst), 1);
+
+    dock.send_raw(r#"{"op":"focus_update","window_id":0,"screen_locked":true}"#)
+        .await;
+
+    let mut saw_lock_cancel = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(200)).await {
+            match ev {
+                DaemonEvent::Deliver { .. } => panic!("screen lock must never deliver"),
+                DaemonEvent::State {
+                    state: DockState::Cancelled,
+                    detail,
+                    ..
+                } if detail.as_deref() == Some("screen_locked") => {
+                    saw_lock_cancel = true;
+                }
+                DaemonEvent::State {
+                    state: DockState::Idle,
+                    ..
+                } if saw_lock_cancel => break,
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_lock_cancel);
+    assert_eq!(
+        active.load(Ordering::SeqCst),
+        0,
+        "mic must close immediately on screen lock"
+    );
+
+    // Part B: Unlock -> start new capture -> shutdown daemon while mic is actively recording!
+    dock.send_raw(r#"{"op":"focus_update","window_id":401,"wm_class":"Ptyxis","app_id":"org.gnome.Ptyxis","pid":40,"is_terminal":true,"screen_locked":false}"#)
+        .await;
+    dock.send_raw(r#"{"op":"start"}"#).await;
+    time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(active.load(Ordering::SeqCst), 1);
+
+    shutdown_daemon(&h.sock_path, handle).await;
+    assert_eq!(
+        active.load(Ordering::SeqCst),
+        0,
+        "no active mic may remain after daemon shutdown"
+    );
+}
+
+#[tokio::test]
+async fn slow_gnome_subscriber_stays_bounded_and_preserves_state_and_deliver() {
+    let h = TempHarness::new("slow-sub", 0, "hello under backpressure");
+    let (backend, active) = ScriptedAudioBackend::burst(400);
+
+    let mut cfg = h.base_config();
+    cfg.audio.spectrum_hz = 100; // Aggressive spectrum rate to stress subscriber queue!
+
+    let rt = DaemonRuntime::new(cfg, h.config_path.clone(), h.sock_path.clone(), backend);
+    let lock_path = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lock_path, true).await });
+    wait_for_socket(&h.sock_path).await;
+
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+
+    // Start recording and intentionally DO NOT read from socket for 220 ms while 400+ frames burst!
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":501,"wm_class":"org.gnome.TextEditor","app_id":"org.gnome.TextEditor","pid":50,"is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:501:ti:1"}}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(220)).await;
+    dock.send_raw(r#"{"op":"stop"}"#).await;
+
+    // Now resume reading; verify critical control events (Listening, Transcribing, Deliver) are intact
+    // and Audio events stayed strictly bounded rather than accumulating 400+ messages!
+    let mut audio_count = 0usize;
+    let mut saw_listening = false;
+    let mut saw_transcribing = false;
+    let mut delivered_text = None;
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(300)).await {
+            match ev {
+                DaemonEvent::Audio { .. } => audio_count += 1,
+                DaemonEvent::State {
+                    state: DockState::Listening,
+                    ..
+                } => saw_listening = true,
+                DaemonEvent::State {
+                    state: DockState::Transcribing,
+                    ..
+                } => saw_transcribing = true,
+                DaemonEvent::Deliver {
+                    session_id,
+                    text,
+                    action,
+                    paste_chord,
+                    ..
+                } => {
+                    assert_eq!(action, DeliverAction::Paste);
+                    assert_eq!(paste_chord, PasteChord::CtrlV);
+                    delivered_text = Some(text);
+                    dock.send_raw(&format!(
+                        r#"{{"op":"delivery_ack","session_id":{session_id},"outcome":"pasted"}}"#
+                    ))
+                    .await;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(saw_listening, "Listening control event must not be dropped");
+    assert!(
+        saw_transcribing,
+        "Transcribing control event must not be dropped"
+    );
+    assert_eq!(
+        delivered_text.as_deref(),
+        Some("hello under backpressure"),
+        "Deliver event must arrive intact under slow subscriber"
+    );
+    assert!(
+        audio_count < 60,
+        "bounded audio queue must drop stale frames under stall; got {audio_count}"
+    );
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+
+    shutdown_daemon(&h.sock_path, handle).await;
+}
+
+#[tokio::test]
+async fn warm_daemon_ptyxis_paste_editable_guard_transcribe_file_and_single_spawn() {
+    // Include newline in mock worker text to prove runtime strips '\n' (never unintended Enter!).
+    let h = TempHarness::new("full-e2e", 0, "hello from\ninkwisp");
+    let (backend, active) = ScriptedAudioBackend::continuous(15);
+
+    let rt = DaemonRuntime::new(
+        h.base_config(),
+        h.config_path.clone(),
+        h.sock_path.clone(),
+        backend,
+    );
+    let lock_path = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lock_path, true).await });
+    wait_for_socket(&h.sock_path).await;
+
+    // 1. Verify private socket permissions (0600) and single-instance flock protection.
+    let sock_mode = fs::metadata(&h.sock_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(sock_mode, 0o600, "control socket must be 0600");
+    assert!(
+        InstanceLock::acquire(&h.lock_path).is_err(),
+        "second daemon lock acquire must fail"
+    );
+
+    // 2. Test warm `transcribe_file` (speech WAV + silence WAV) immediately after start (proves single worker spawn!).
+    let speech_wav = h.dir.join("speech.wav");
+    write_pcm16_wav(&speech_wav, &synthetic_speech_frame(16_000));
+    let silence_wav = h.dir.join("silence.wav");
+    write_pcm16_wav(&silence_wav, &vec![0i16; 16_000]);
+
+    let speech_reply = send_cli_req(
+        &h.sock_path,
+        &serde_json::json!({
+            "op": "transcribe_file",
+            "wav_path": speech_wav.to_string_lossy(),
+            "raw": false
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(speech_reply.ok);
+    let report = speech_reply.transcription.expect("transcription report");
+    assert_eq!(report.text, "hello from inkwisp"); // '\n' sanitized to space!
+    assert!(report.speech_detected);
+    assert!(!report.digital_silence);
+    assert_eq!(report.provider, "MockExecutionProvider");
+
+    let silence_reply = send_cli_req(
+        &h.sock_path,
+        &serde_json::json!({
+            "op": "transcribe_file",
+            "wav_path": silence_wav.to_string_lossy(),
+            "raw": false
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(silence_reply.ok);
+    let srep = silence_reply.transcription.expect("silence report");
+    assert_eq!(srep.text, "");
+    assert!(!srep.speech_detected);
+    assert!(srep.digital_silence);
+    assert_eq!(srep.chunks, 0);
+
+    // Concurrent prewarm + immediate transcribe-file must have spawned ONLY ONE child worker!
+    assert_eq!(
+        h.spawn_count(),
+        1,
+        "engine start_gate must prevent duplicate child spawns"
+    );
+
+    // 3. Dock session A: Ptyxis confirmed editable -> Paste with CtrlShiftV!
+    let mut dock = MockDock::connect_and_subscribe(&h.sock_path).await;
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":701,"wm_class":"Ptyxis","app_id":"org.gnome.Ptyxis","pid":70,"is_terminal":true,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_shift_v","target_key":"win:701:vte"}}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(120)).await;
+    dock.send_raw(r#"{"op":"stop"}"#).await;
+
+    let mut saw_pasted = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(250)).await {
+            match ev {
+                DaemonEvent::Deliver {
+                    session_id,
+                    text,
+                    action,
+                    expected_window_id,
+                    paste_chord,
+                } => {
+                    assert_eq!(text, "hello from inkwisp");
+                    assert_eq!(action, DeliverAction::Paste);
+                    assert_eq!(expected_window_id, 701);
+                    assert_eq!(paste_chord, PasteChord::CtrlShiftV);
+                    dock.send_raw(&format!(
+                        r#"{{"op":"delivery_ack","session_id":{session_id},"outcome":"pasted"}}"#
+                    ))
+                    .await;
+                }
+                DaemonEvent::State {
+                    state: DockState::Pasted,
+                    ..
+                } => saw_pasted = true,
+                DaemonEvent::State {
+                    state: DockState::Idle,
+                    ..
+                } if saw_pasted => break,
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_pasted);
+
+    // 4. Dock session B: Same window_id, but target_key drifted -> MUST downgrade to CopyOnly!
+    dock.send_raw(
+        r#"{"op":"start","focus":{"window_id":702,"wm_class":"firefox","app_id":"firefox","pid":71,"is_terminal":false,"is_editable":true,"editable_confidence":"confirmed","paste_chord":"ctrl_v","target_key":"win:702:ti:1"}}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(60)).await;
+    dock.send_raw(
+        r#"{"op":"focus_update","window_id":702,"wm_class":"firefox","app_id":"firefox","pid":71,"is_terminal":false,"is_editable":false,"editable_confidence":"non_editable","paste_chord":"none","target_key":"win:702:none"}"#,
+    )
+    .await;
+    time::sleep(Duration::from_millis(60)).await;
+    dock.send_raw(r#"{"op":"stop"}"#).await;
+
+    let mut saw_copy_only = false;
+    let deadline2 = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline2 {
+        if let Some(ev) = dock.next_event_timeout(Duration::from_millis(250)).await {
+            match ev {
+                DaemonEvent::Deliver {
+                    session_id,
+                    action,
+                    ..
+                } => {
+                    assert_eq!(
+                        action,
+                        DeliverAction::CopyOnly,
+                        "non-editable / target_key drift must downgrade to CopyOnly"
+                    );
+                    saw_copy_only = true;
+                    dock.send_raw(&format!(
+                        r#"{{"op":"delivery_ack","session_id":{session_id},"outcome":"copied"}}"#
+                    ))
+                    .await;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_copy_only);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+
+    shutdown_daemon(&h.sock_path, handle).await;
+}
