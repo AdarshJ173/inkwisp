@@ -507,9 +507,15 @@ export function createFocusTracker(env) {
     let ibusPurpose = null;
     let ibusHints = 0;
     let ibusReady = false;
+    let ibusHadFocusOutOnWindow = false;
+    let lastWindowFocusMs = 0;
+    let lastClutterPurpose = null;
+    let lastClutterHints = null;
     let lastPanelState = null;
     let lastCursorRect = null;
     let lastObservedFocusObj = null;
+
+    const nowMs = () => (typeof env?.nowMs === 'function' ? env.nowMs() : Date.now());
 
     const listeners = new Set();
     let connected = false;
@@ -672,6 +678,10 @@ export function createFocusTracker(env) {
 
         connectSignal(display, 'notify::focus-window', () => {
             resetIBusState();
+            ibusHadFocusOutOnWindow = false;
+            lastWindowFocusMs = nowMs();
+            lastClutterPurpose = null;
+            lastClutterHints = null;
             lastCursorRect = null;
             focusGeneration += 1;
             emitChange();
@@ -706,13 +716,21 @@ export function createFocusTracker(env) {
         });
 
         connectSignal(im, 'notify::content-purpose', () => {
-            focusGeneration += 1;
-            emitChange();
+            const nextPurpose = im?.content_purpose ?? im?.contentPurpose ?? null;
+            if (nextPurpose !== lastClutterPurpose) {
+                lastClutterPurpose = nextPurpose;
+                focusGeneration += 1;
+                emitChange();
+            }
         });
 
         connectSignal(im, 'notify::content-hints', () => {
-            focusGeneration += 1;
-            emitChange();
+            const nextHints = im?.content_hints ?? im?.contentHints ?? 0;
+            if (nextHints !== lastClutterHints) {
+                lastClutterHints = nextHints;
+                focusGeneration += 1;
+                emitChange();
+            }
         });
 
         connectSignal(im, 'input-panel-state', (_obj, state) => {
@@ -762,24 +780,39 @@ export function createFocusTracker(env) {
 
         connectSignal(ibusManager, 'focus-in', () => {
             const winInfo = readFocusedWindow();
+            const curFocusObj = im?.currentFocus ?? null;
+            const hasWaylandIm = curFocusObj !== null &&
+                (typeof curFocusObj.is_focused !== 'function' || Boolean(curFocusObj.is_focused()));
+            const isAsyncInitialWaylandCatchup =
+                hasWaylandIm &&
+                !ibusHadFocusOutOnWindow &&
+                !ibusFocused &&
+                (nowMs() - lastWindowFocusMs) <= 150;
+
             ibusReady = true;
             ibusFocused = winInfo.windowId > 0;
             ibusFocusWindowId = winInfo.windowId;
-            focusGeneration += 1;
+            if (!isAsyncInitialWaylandCatchup)
+                focusGeneration += 1;
             emitChange();
         });
 
         connectSignal(ibusManager, 'focus-out', () => {
             resetIBusState();
+            ibusHadFocusOutOnWindow = true;
             focusGeneration += 1;
             emitChange();
         });
 
         connectSignal(ibusManager, 'set-content-type', (_mgr, purpose, hints) => {
-            ibusPurpose = Number.isInteger(purpose) ? purpose : null;
-            ibusHints = Number.isInteger(hints) ? hints : 0;
-            focusGeneration += 1;
-            emitChange();
+            const nextPurpose = Number.isInteger(purpose) ? purpose : null;
+            const nextHints = Number.isInteger(hints) ? hints : 0;
+            if (nextPurpose !== ibusPurpose || nextHints !== ibusHints) {
+                ibusPurpose = nextPurpose;
+                ibusHints = nextHints;
+                focusGeneration += 1;
+                emitChange();
+            }
         });
     }
 
@@ -792,6 +825,10 @@ export function createFocusTracker(env) {
         }
         connected = false;
         resetIBusState();
+        ibusHadFocusOutOnWindow = false;
+        lastWindowFocusMs = 0;
+        lastClutterPurpose = null;
+        lastClutterHints = null;
         lastPanelState = null;
         lastCursorRect = null;
     }

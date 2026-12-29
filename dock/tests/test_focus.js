@@ -103,6 +103,7 @@ function makeMockEnv() {
 
     const state = {
         modalCount: 0,
+        nowMs: 1000,
         display,
         stage,
         screenShield,
@@ -113,6 +114,7 @@ function makeMockEnv() {
     };
 
     const env = {
+        nowMs: () => state.nowMs,
         getDisplay: () => display,
         getStage: () => stage,
         getWindowTracker: () => ({get_window_app: () => null}),
@@ -583,6 +585,49 @@ test('watchFocusChanges notifies on transitions and cleans up all handlers on di
     assertEq(state.overview.handlerCount, 0, 'overview disconnected cleanly');
     assertEq(state.im.handlerCount, 0, 'im disconnected cleanly');
     assertEq(state.ibusManager.handlerCount, 0, 'ibusManager disconnected cleanly');
+});
+
+test('async IBus catch-up and no-op set-content-type do not spuriously invalidate target_key', () => {
+    const {state, env} = makeMockEnv();
+    const tracker = createFocusTracker(env);
+    const unsub = tracker.watchFocusChanges(() => {});
+
+    // Window focuses + Wayland text-input-v3 activates immediately at t=1000ms
+    state.nowMs = 1000;
+    state.display.focus_window = makeWindow(1101, 'org.gnome.TextEditor', 'org.gnome.TextEditor', 7000);
+    state.display.emit('notify::focus-window');
+    state.im.currentFocus = makeImFocus(true);
+    state.im.content_purpose = CLUTTER_PURPOSE.NORMAL;
+    state.im.content_hints = CLUTTER_HINT.NONE;
+    state.ibusManager.emit('set-content-type', IBUS_PURPOSE.FREE_FORM, IBUS_HINT.NONE);
+
+    // User presses dictation hotkey at t=1005ms BEFORE async IBus focus-in arrives at t=1012ms
+    state.nowMs = 1005;
+    const startSnap = tracker.captureFocusSnapshot();
+    assertEq(startSnap.is_editable, true, 'start editable');
+
+    state.nowMs = 1012;
+    state.ibusManager.emit('focus-in');
+    // Repeated no-op set-content-type with identical purpose & hints
+    state.ibusManager.emit('set-content-type', IBUS_PURPOSE.FREE_FORM, IBUS_HINT.NONE);
+
+    const deliverySnap = tracker.captureFocusSnapshot();
+    assertEq(deliverySnap.target_key, startSnap.target_key, 'target_key stays stable on initial async IBus catch-up and no-op content-type');
+    const dec = tracker.verifyDeliveryTarget(startSnap, deliverySnap);
+    assertEq(dec.allowPaste, true, 'paste remains allowed');
+    assertEq(dec.pasteChord, 'ctrl_v', 'pasteChord ctrl_v');
+
+    // Genuine same-window focus-out -> focus-in right afterwards STILL invalidates target_key!
+    state.nowMs = 1050;
+    state.ibusManager.emit('focus-out');
+    state.ibusManager.emit('focus-in');
+    const switchedSnap = tracker.captureFocusSnapshot();
+    assert(switchedSnap.target_key !== startSnap.target_key, 'genuine focus-out -> focus-in invalidates target_key');
+    const decSwitched = tracker.verifyDeliveryTarget(startSnap, switchedSnap);
+    assertEq(decSwitched.allowPaste, false, 'paste denied after control switch');
+    assertEq(decSwitched.reason, 'target_focus_changed', 'reason target_focus_changed');
+
+    unsub();
 });
 
 print(`\nfocus.js unit test summary: ${passed} passed, ${failed} failed`);
