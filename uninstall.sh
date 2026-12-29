@@ -84,6 +84,8 @@ CONFIG_DIR="${XDG_CONFIG_HOME}/inkwisp"
 CACHE_DIR="${XDG_CACHE_HOME}/inkwisp"
 STATE_DIR="${XDG_STATE_HOME}/inkwisp"
 VENV_DIR="${INKWISP_ENGINE_VENV:-${DATA_DIR}/venv}"
+NATIVE_BIN_DIR="${INKWISP_NATIVE_BIN_DIR:-${DATA_DIR}/bin}"
+NATIVE_BUILD_DIR="${INKWISP_NATIVE_BUILD_DIR:-${CACHE_DIR}/native-build}"
 MODELS_DIR="${INKWISP_MODELS_DIR:-${CACHE_DIR}/models}"
 SYSTEMD_USER_DIR="${XDG_CONFIG_HOME}/systemd/user"
 AUTOSTART_DIR="${XDG_CONFIG_HOME}/autostart"
@@ -97,7 +99,7 @@ if [[ -f "$MANIFEST_FILE" ]]; then
   while IFS='=' read -r key val; do
     [[ -z "$key" || "$key" == \#* ]] && continue
     case "$key" in
-      PREFIX|BIN_DIR|DATA_DIR|CONFIG_DIR|CACHE_DIR|STATE_DIR|VENV_DIR|MODELS_DIR|GNOME_EXT_ROOT|SYSTEMD_USER_DIR|AUTOSTART_DIR|APPLICATIONS_DIR|ICONS_DIR)
+      PREFIX|BIN_DIR|DATA_DIR|CONFIG_DIR|CACHE_DIR|STATE_DIR|VENV_DIR|NATIVE_BIN_DIR|NATIVE_BUILD_DIR|MODELS_DIR|GNOME_EXT_ROOT|SYSTEMD_USER_DIR|AUTOSTART_DIR|APPLICATIONS_DIR|ICONS_DIR)
         printf -v "$key" '%s' "$val"
         ;;
     esac
@@ -154,10 +156,14 @@ remove_path "${AUTOSTART_DIR}/inkwisp.desktop"
 # 2. Disable and remove ONLY Inkwisp's GNOME Shell extension.
 inkwisp_gnome_uninstall_extension "$GNOME_EXT_ROOT" "$LIVE_MODE" "$PURGE" "$DRY_RUN"
 
-# 3. Remove binaries, private venv, launcher, icons, completions, and manifest.
+# 3. Remove binaries, private venv, native worker/build cache, launcher, icons, completions, and manifest.
 remove_path "${BIN_DIR}/inkwisp"
 remove_path "${BIN_DIR}/inkwisp-engine"
+remove_path "${BIN_DIR}/inkwisp-native-engine"
 remove_path "$VENV_DIR"
+remove_path "${NATIVE_BIN_DIR}/inkwisp-native-engine"
+rmdir_if_empty "$NATIVE_BIN_DIR"
+remove_path "$NATIVE_BUILD_DIR"
 remove_path "$MANIFEST_FILE"
 remove_path "${APPLICATIONS_DIR}/app.inkwisp.Inkwisp.desktop"
 remove_path "${ICONS_DIR}/scalable/apps/inkwisp.svg"
