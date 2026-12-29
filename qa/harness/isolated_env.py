@@ -526,9 +526,16 @@ class IsolatedDesktopSession:
             sess = bus.get_object(
                 "org.gnome.Mutter.RemoteDesktop", self._rd_session_path
             )
-            dbus.Interface(sess, "org.gnome.Mutter.RemoteDesktop.Session").Start()
-            # Give Mutter a moment to attach the RemoteDesktop virtual keyboard to the seat
-            time.sleep(0.4)
+            iface = dbus.Interface(sess, "org.gnome.Mutter.RemoteDesktop.Session")
+            iface.Start()
+            # Give Mutter a moment and materialize the virtual keyboard on the seat
+            # (Mutter attaches the seat keyboard lazily on the first key event, which
+            # is required for Wayland wl-copy/wl-paste inside headless sessions).
+            time.sleep(0.3)
+            iface.NotifyKeyboardKeycode(dbus.UInt32(EVDEV_KEY_LEFTSHIFT), True)
+            time.sleep(0.01)
+            iface.NotifyKeyboardKeycode(dbus.UInt32(EVDEV_KEY_LEFTSHIFT), False)
+            time.sleep(0.2)
         sess = bus.get_object("org.gnome.Mutter.RemoteDesktop", self._rd_session_path)
         return dbus.Interface(sess, "org.gnome.Mutter.RemoteDesktop.Session")
 
@@ -557,6 +564,29 @@ class IsolatedDesktopSession:
         for code in reversed(keycodes):
             sess.NotifyKeyboardKeycode(dbus.UInt32(code), False)
             time.sleep(step_delay_s)
+
+    def inject_asus_copilot_press(self, step_delay_s: float = 0.008) -> None:
+        """Press ASUS Copilot key sequence (125,42,193) and keep held."""
+        sess = self._ensure_remote_desktop_session()
+        for code in ASUS_COPILOT_EVDEV:
+            sess.NotifyKeyboardKeycode(dbus.UInt32(code), True)
+            time.sleep(step_delay_s)
+
+    def inject_asus_copilot_repeat(self, count: int = 2, interval_s: float = 0.05) -> None:
+        """Inject key-repeat events on KEY_F23 (193) while ASUS Copilot is held."""
+        sess = self._ensure_remote_desktop_session()
+        for _ in range(count):
+            time.sleep(interval_s)
+            sess.NotifyKeyboardKeycode(dbus.UInt32(EVDEV_KEY_F23), True)
+
+    def inject_asus_copilot_release(self, step_delay_s: float = 0.008) -> float:
+        """Release ASUS Copilot key sequence (193,42,125) and return monotonic timestamp
+        captured immediately after the final key release."""
+        sess = self._ensure_remote_desktop_session()
+        for code in reversed(ASUS_COPILOT_EVDEV):
+            sess.NotifyKeyboardKeycode(dbus.UInt32(code), False)
+            time.sleep(step_delay_s)
+        return time.perf_counter()
 
     def inject_asus_copilot_hold(
         self, hold_s: float = 0.6, repeat_count: int = 3
@@ -633,6 +663,22 @@ class IsolatedDesktopSession:
         if res.returncode != 0:
             raise RuntimeError(f"pw-play into fake mic failed: {res.stderr}")
 
+    def set_clipboard(self, text: str, timeout_s: float = 3.0) -> None:
+        """Set isolated Wayland clipboard via wl-copy without leaking parent pipes."""
+        proc = subprocess.Popen(
+            ["wl-copy", "--type", "text/plain;charset=utf-8"],
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        assert proc.stdin is not None
+        proc.stdin.write(text.encode("utf-8"))
+        proc.stdin.close()
+        proc.wait(timeout=timeout_s)
+        if proc.returncode != 0:
+            raise RuntimeError(f"wl-copy exited with {proc.returncode}")
+
     def read_clipboard(self, timeout_s: float = 3.0) -> str:
         res = self.run_cmd(["wl-paste", "--no-newline"], timeout_s=timeout_s)
         if res.returncode != 0:
@@ -641,6 +687,39 @@ class IsolatedDesktopSession:
 
     def clear_clipboard(self) -> None:
         self.run_cmd(["wl-copy", "--clear"], timeout_s=2.0)
+
+    def capture_isolated_screenshot(self, out_path: Path, include_cursor: bool = False) -> Path:
+        """Capture PNG of ONLY the isolated headless GNOME Shell framebuffer.
+
+        Uses the private session's `org.gnome.Shell.Screenshot` D-Bus interface;
+        refuses to run unless the isolated headless GNOME Shell is active.
+        """
+        if self._gnome_proc is None or self._gnome_proc.poll() is not None:
+            raise RuntimeError("Isolated headless GNOME Shell is not running")
+        out_path = Path(out_path).resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        res = self.run_cmd(
+            [
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.gnome.Shell.Screenshot",
+                "--object-path",
+                "/org/gnome/Shell/Screenshot",
+                "--method",
+                "org.gnome.Shell.Screenshot.Screenshot",
+                "true" if include_cursor else "false",
+                "false",
+                str(out_path),
+            ],
+            timeout_s=8.0,
+        )
+        if res.returncode != 0 or not out_path.is_file():
+            raise RuntimeError(
+                f"Isolated screenshot failed (rc={res.returncode}): {res.stdout} {res.stderr}"
+            )
+        return out_path
 
     def launch_dummy_target(
         self,

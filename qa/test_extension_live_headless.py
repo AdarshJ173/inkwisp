@@ -433,10 +433,10 @@ def run_extension_integration() -> dict:
             editable.close()
 
             # 7. Sensitive PasswordEntry -> hard cancel (NO clipboard overwrite, NO paste!)
+            clip_before_pw = session.read_clipboard()
             pw_win = session.launch_dummy_target(mode="password")
             pw_win.wait_for_focus(timeout_s=5.0)
-            time.sleep(0.4)
-            clip_before_pw = session.read_clipboard()
+            time.sleep(0.45)
             srv.drain()
             srv.send({"event": "req_focus", "req_id": "f-pw"})
             f_pw = srv.wait_for_op("focus_reply", req_id="f-pw", timeout_s=5.0)
