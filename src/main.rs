@@ -1,3 +1,316 @@
-fn main() {
-    eprintln!("inkwisp runtime bootstrap");
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::{generate, Shell};
+use inkwisp::config::Config;
+use inkwisp::daemon::{run_production_daemon, transcribe_wav_pipeline};
+use inkwisp::doctor::run_doctor;
+use inkwisp::engine::EngineManager;
+use inkwisp::ipc::send_cli_request;
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "inkwisp",
+    version,
+    about = "Ultra-low-latency private local voice dictation for Linux"
+)]
+struct Cli {
+    /// Override config.toml path (or set INKWISP_CONFIG)
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+
+    /// Override private control socket path (or set INKWISP_CONTROL_SOCK / INKWISP_SOCKET)
+    #[arg(long, global = true)]
+    socket: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Run the persistent Inkwisp background runtime daemon
+    Daemon,
+    /// Tap-to-toggle voice dictation (start if idle, stop if listening)
+    Toggle,
+    /// Start voice dictation explicitly
+    Start,
+    /// Stop voice dictation and transcribe/deliver
+    Stop,
+    /// Cancel active dictation immediately with zero clipboard write or paste
+    Cancel,
+    /// Query daemon status, engine readiness, device/provider, and RSS
+    Status {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run read-only system & runtime diagnostics (no mic capture or key injection)
+    Doctor {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reload configuration without restarting the daemon
+    Reload,
+    /// Gracefully stop the running daemon
+    Shutdown,
+    /// Transcribe an offline WAV file through the runtime pipeline (no mic/clipboard/paste)
+    TranscribeFile {
+        /// Path to input WAV file (16-bit PCM or 32-bit float)
+        wav: PathBuf,
+        /// Output structured JSON timing and accuracy report
+        #[arg(long)]
+        json: bool,
+        /// Override ISO language code (e.g. en) or auto
+        #[arg(long)]
+        language: Option<String>,
+        /// Override dictation mode (clean or verbatim)
+        #[arg(long)]
+        mode: Option<String>,
+        /// Disable runtime silence gating, pause chunking, and transcript postprocessing
+        #[arg(long)]
+        raw: bool,
+        /// Run an isolated one-shot engine worker instead of connecting to the running daemon
+        #[arg(long)]
+        standalone: bool,
+    },
+    /// Print shell completion script (fish, bash, zsh)
+    Completions {
+        /// Target shell
+        shell: Shell,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    // Pure-std fast path for completions (zero config or async overhead).
+    if let Commands::Completions { shell } = cli.command {
+        let mut cmd = Cli::command();
+        generate(shell, &mut cmd, "inkwisp", &mut io::stdout());
+        return ExitCode::SUCCESS;
+    }
+
+    let (config, config_path) = match Config::load(cli.config.as_deref()) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match cli.command {
+        Commands::Daemon => {
+            init_tracing();
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: failed to initialize async runtime: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match rt.block_on(run_production_daemon(config, config_path, cli.socket)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Commands::Toggle => run_simple_ipc(&config, cli.socket.as_deref(), r#"{"op":"toggle","source":"cli"}"#),
+        Commands::Start => run_simple_ipc(&config, cli.socket.as_deref(), r#"{"op":"start","source":"cli"}"#),
+        Commands::Stop => run_simple_ipc(&config, cli.socket.as_deref(), r#"{"op":"stop","source":"cli"}"#),
+        Commands::Cancel => run_simple_ipc(&config, cli.socket.as_deref(), r#"{"op":"cancel","source":"cli","reason":"user_cancel"}"#),
+        Commands::Reload => run_simple_ipc(&config, cli.socket.as_deref(), r#"{"op":"reload"}"#),
+        Commands::Shutdown => run_simple_ipc(&config, cli.socket.as_deref(), r#"{"op":"shutdown"}"#),
+        Commands::Status { json } => {
+            let sock = config.resolve_socket_path(cli.socket.as_deref());
+            match send_cli_request(&sock, r#"{"op":"status"}"#, Duration::from_secs(2)) {
+                Ok(reply) if reply.ok => {
+                    if let Some(st) = reply.status {
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&st).unwrap_or_default()
+                            );
+                        } else {
+                            println!(
+                                "state={} engine_ready={} dock_connected={} model={} device={} provider={} quant={}",
+                                st.state.as_str(),
+                                st.engine_ready,
+                                st.dock_connected,
+                                st.model_id,
+                                st.device,
+                                st.provider,
+                                st.quantization
+                            );
+                        }
+                        ExitCode::SUCCESS
+                    } else {
+                        eprintln!("error: missing status payload");
+                        ExitCode::FAILURE
+                    }
+                }
+                Ok(reply) => {
+                    eprintln!("error: {}", reply.detail.unwrap_or_else(|| "status failed".into()));
+                    ExitCode::FAILURE
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Commands::Doctor { json } => {
+            let report = run_doctor(&config, &config_path, cli.socket.as_deref());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+            } else {
+                for c in &report.checks {
+                    println!("[{:4}] {}: {}", c.status.to_uppercase(), c.name, c.detail);
+                }
+            }
+            if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Commands::TranscribeFile {
+            wav,
+            json,
+            language,
+            mode,
+            raw,
+            standalone,
+        } => {
+            if standalone {
+                init_tracing();
+                let rt = match tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("error: failed to initialize async runtime: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let res = rt.block_on(async {
+                    let engine = EngineManager::new(config.clone());
+                    let out = transcribe_wav_pipeline(
+                        &engine,
+                        &config,
+                        &wav,
+                        language.as_deref(),
+                        mode.as_deref(),
+                        raw,
+                    )
+                    .await;
+                    engine.shutdown().await;
+                    out
+                });
+                match res {
+                    Ok(report) => {
+                        print_transcribe_report(&report, json);
+                        ExitCode::SUCCESS
+                    }
+                    Err(msg) => {
+                        eprintln!("error: {msg}");
+                        ExitCode::FAILURE
+                    }
+                }
+            } else {
+                let abs_wav = wav.canonicalize().unwrap_or(wav);
+                let payload = serde_json::json!({
+                    "op": "transcribe_file",
+                    "wav_path": abs_wav.to_string_lossy(),
+                    "language": language,
+                    "mode": mode,
+                    "raw": raw,
+                });
+                let sock = config.resolve_socket_path(cli.socket.as_deref());
+                let timeout = Duration::from_millis(
+                    config.engine.startup_timeout_ms + config.engine.infer_timeout_ms,
+                );
+                match send_cli_request(&sock, &payload.to_string(), timeout) {
+                    Ok(reply) if reply.ok => {
+                        if let Some(report) = reply.transcription {
+                            print_transcribe_report(&report, json);
+                            ExitCode::SUCCESS
+                        } else {
+                            eprintln!("error: missing transcription payload");
+                            ExitCode::FAILURE
+                        }
+                    }
+                    Ok(reply) => {
+                        eprintln!(
+                            "error: {}",
+                            reply.detail.unwrap_or_else(|| "transcription failed".into())
+                        );
+                        ExitCode::FAILURE
+                    }
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+        }
+        Commands::Completions { .. } => unreachable!(),
+    }
+}
+
+fn run_simple_ipc(config: &Config, socket_override: Option<&std::path::Path>, req: &str) -> ExitCode {
+    let sock = config.resolve_socket_path(socket_override);
+    match send_cli_request(&sock, req, Duration::from_secs(3)) {
+        Ok(reply) if reply.ok => {
+            if let Some(state) = reply.state {
+                println!("{}", state.as_str());
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(reply) => {
+            eprintln!(
+                "error: {}",
+                reply.detail.unwrap_or_else(|| "request failed".into())
+            );
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_transcribe_report(report: &inkwisp::protocol::OfflineTranscribeReport, json: bool) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(report).unwrap_or_default()
+        );
+    } else {
+        println!("{}", report.text);
+    }
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("inkwisp=info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(io::stderr)
+        .with_target(false)
+        .try_init();
 }

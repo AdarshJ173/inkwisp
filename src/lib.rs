@@ -1,6 +1,13 @@
+pub mod audio;
 pub mod config;
+pub mod daemon;
+pub mod delivery;
+pub mod doctor;
 pub mod dsp;
+pub mod engine;
+pub mod ipc;
 pub mod privacy;
 pub mod protocol;
+pub mod screensaver;
 pub mod sd_notify;
 pub mod state;
