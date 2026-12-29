@@ -84,8 +84,8 @@ export const MOTION_MODE_OPTIONS = Object.freeze([
 ]);
 
 export const MONITOR_MODE_OPTIONS = Object.freeze([
-    {value: 'active', label: 'Active window monitor'},
-    {value: 'primary', label: 'Primary monitor'},
+    {value: 'active', label: 'Active display'},
+    {value: 'primary', label: 'Primary display'},
 ]);
 
 export const DELIVERY_MODE_OPTIONS = Object.freeze([
@@ -186,11 +186,11 @@ export function validateCapturedShortcut(keyval, state) {
     if (mods === 0 && normalizedKeyval === Gdk.KEY_BackSpace)
         return {status: 'clear'};
 
-    // Explicitly protect the primary physical ASUS Copilot key (F23 / XF86Assistant) from clashes
+    // Explicitly protect the primary Copilot key (F23 / XF86Assistant) from clashes
     if (normalizedKeyval === Gdk.KEY_F23 || normalizedKeyval === Gdk.KEY_Assistant) {
         return {
             status: 'invalid',
-            message: 'Reserved for the physical ASUS Copilot key. Choose a different combination.',
+            message: 'Reserved for the Copilot key. Choose a different combination.',
         };
     }
 
@@ -580,8 +580,8 @@ function _presentShortcutCaptureDialog(window, settings, showToast) {
  */
 function _presentResetConfirmDialog(window, settings, showToast) {
     const dialog = new Adw.AlertDialog({
-        heading: 'Reset All Preferences?',
-        body: 'This restores the physical Copilot key trigger, Super+Alt+V fallback shortcut, dock appearance, delivery mode, and default socket path.',
+        heading: 'Reset Preferences?',
+        body: 'Restores Copilot key, Super+Alt+V shortcut, dock appearance, delivery mode, and socket path to defaults.',
     });
     dialog.add_response('cancel', 'Cancel');
     dialog.add_response('reset', 'Reset Defaults');
@@ -643,7 +643,7 @@ export default class InkwispPreferences extends ExtensionPreferences {
         brandBox.append(titleLabel);
 
         const subtitleLabel = new Gtk.Label({
-            label: 'Offline speech-to-text dock for GNOME Wayland',
+            label: 'Offline speech-to-text dock for GNOME',
             halign: Gtk.Align.CENTER,
             wrap: true,
             justify: Gtk.Justification.CENTER,
@@ -654,15 +654,14 @@ export default class InkwispPreferences extends ExtensionPreferences {
         headerGroup.add(brandBox);
         page.add(headerGroup);
 
-        // ── 1. Primary Control: Physical ASUS Copilot Key ───────────────────
+        // ── 1. Primary Control: Copilot Key ─────────────────────────────────
         const copilotGroup = new Adw.PreferencesGroup({
             title: 'Primary Control',
-            description: 'Dictation is driven directly by the physical ASUS Copilot key without interrupting normal typing.',
         });
 
         const copilotSwitchRow = new Adw.SwitchRow({
-            title: 'Physical ASUS Copilot Key',
-            subtitle: 'Use the dedicated Copilot key (Super+Shift+F23) as the primary dictation trigger',
+            title: 'Copilot key',
+            subtitle: 'Use the ASUS Copilot key as the primary dictation trigger.',
         });
         settings.bind(
             'copilot-key-enabled',
@@ -673,27 +672,27 @@ export default class InkwispPreferences extends ExtensionPreferences {
         copilotGroup.add(copilotSwitchRow);
 
         const holdRow = new Adw.ActionRow({
-            title: 'Press and Hold',
-            subtitle: 'Starts listening immediately; release to transcribe and deliver',
+            title: 'Hold to talk',
+            subtitle: 'Starts immediately. Release to copy and paste.',
             activatable: false,
         });
         holdRow.add_suffix(_createGestureBadge('Hold'));
         copilotGroup.add(holdRow);
 
         const doubleTapRow = new Adw.ActionRow({
-            title: 'Double-Tap Hands-Free',
-            subtitle: 'Starts continuous dictation; double-tap again to finish',
+            title: 'Double-tap for hands-free',
+            subtitle: 'Starts continuous dictation. Double-tap again to finish.',
             activatable: false,
         });
-        doubleTapRow.add_suffix(_createGestureBadge('2x Tap'));
+        doubleTapRow.add_suffix(_createGestureBadge('2× Tap'));
         copilotGroup.add(doubleTapRow);
 
         const tapGuardRow = new Adw.ActionRow({
-            title: 'Tap and Repeat Protection',
-            subtitle: 'Single short taps and key repeats are ignored so accidental noise is never delivered',
+            title: 'Single taps and repeats ignored',
+            subtitle: 'Prevents accidental capture or restart.',
             activatable: false,
         });
-        tapGuardRow.add_suffix(_createGestureBadge('Built-in'));
+        tapGuardRow.add_suffix(_createGestureBadge('Guard'));
         copilotGroup.add(tapGuardRow);
 
         const syncCopilotDetailSensitivity = () => {
@@ -711,12 +710,11 @@ export default class InkwispPreferences extends ExtensionPreferences {
         // ── 2. Optional Alternative Keyboard Shortcut ───────────────────────
         const shortcutGroup = new Adw.PreferencesGroup({
             title: 'Alternative Shortcut',
-            description: 'Optional fallback shortcut to toggle dictation when the Copilot key is unavailable.',
         });
 
         const shortcutRow = new Adw.ActionRow({
-            title: 'Toggle Dictation Shortcut',
-            subtitle: 'Activate to rebind, or disable to use only the physical Copilot key',
+            title: 'Toggle dictation',
+            subtitle: 'Optional fallback shortcut. Disable to use only the Copilot key.',
             activatable: true,
         });
 
@@ -764,26 +762,25 @@ export default class InkwispPreferences extends ExtensionPreferences {
         // ── 3. Dock Appearance ──────────────────────────────────────────────
         const dockGroup = new Adw.PreferencesGroup({
             title: 'Dock Appearance',
-            description: 'Adjust resting visibility, motion sensitivity, and monitor anchoring for the bottom-center OLED dock.',
         });
 
         const idleRow = new Adw.ComboRow({
-            title: 'When Idle',
-            subtitle: 'Show the minimal resting bottom notch or stay completely hidden until active',
+            title: 'When idle',
+            subtitle: 'Show the subtle bottom notch or hide until active.',
         });
         _bindStringComboRow(settings, 'idle-visibility', idleRow, IDLE_VISIBILITY_OPTIONS, cleanups);
         dockGroup.add(idleRow);
 
         const motionRow = new Adw.ComboRow({
-            title: 'Animation Motion',
-            subtitle: 'Follow GNOME accessibility settings or force reduced static halftone rendering',
+            title: 'Motion',
+            subtitle: 'Follow GNOME accessibility settings or use static rendering.',
         });
         _bindStringComboRow(settings, 'motion-mode', motionRow, MOTION_MODE_OPTIONS, cleanups);
         dockGroup.add(motionRow);
 
         const monitorRow = new Adw.ComboRow({
-            title: 'Display Placement',
-            subtitle: 'Anchor flush bottom-center on the active window display or always on the primary display',
+            title: 'Display',
+            subtitle: 'Anchor on the active window display or always the primary display.',
         });
         _bindStringComboRow(settings, 'monitor-mode', monitorRow, MONITOR_MODE_OPTIONS, cleanups);
         dockGroup.add(monitorRow);
@@ -793,19 +790,18 @@ export default class InkwispPreferences extends ExtensionPreferences {
         // ── 4. Transcript Delivery & Focus Safety ───────────────────────────
         const deliveryGroup = new Adw.PreferencesGroup({
             title: 'Transcript Delivery',
-            description: 'Valid dictation is always copied locally. Automatic pasting is strictly fail-closed.',
         });
 
         const deliveryRow = new Adw.ComboRow({
-            title: 'Delivery Mode',
-            subtitle: 'Paste into the confirmed original editable target or strictly copy to the clipboard',
+            title: 'Delivery mode',
+            subtitle: 'Paste into the focused text field or copy only.',
         });
         _bindStringComboRow(settings, 'delivery-mode', deliveryRow, DELIVERY_MODE_OPTIONS, cleanups);
         deliveryGroup.add(deliveryRow);
 
         const safetyRow = new Adw.ActionRow({
-            title: 'Focus and Terminal Paste Safety',
-            subtitle: 'Uses Ctrl+Shift+V in terminals and Ctrl+V in standard text fields only when the original focused editable target is verified. Falls back to copy-only if focus changes, is ambiguous, or is non-editable; password prompts and the lock screen always cancel without copying.',
+            title: 'Safe paste',
+            subtitle: 'Always copies to the clipboard. Pastes into the confirmed original text field (Ctrl+Shift+V in terminals, Ctrl+V elsewhere). Without a text field or if focus changes, it only copies; password fields and the lock screen cancel.',
             activatable: false,
         });
         safetyRow.add_suffix(_createGestureBadge('Always On'));
@@ -817,12 +813,12 @@ export default class InkwispPreferences extends ExtensionPreferences {
         const advancedGroup = new Adw.PreferencesGroup();
         const advancedExpander = new Adw.ExpanderRow({
             title: 'Advanced',
-            subtitle: 'Custom daemon socket path and preference reset',
+            subtitle: 'Socket path override and reset',
             expanded: false,
         });
 
         const socketRow = new Adw.EntryRow({
-            title: 'Control Socket Override',
+            title: 'Control socket override',
             show_apply_button: true,
         });
         socketRow.set_tooltip_text(
@@ -869,8 +865,8 @@ export default class InkwispPreferences extends ExtensionPreferences {
         advancedExpander.add_row(socketRow);
 
         const resetAllRow = new Adw.ActionRow({
-            title: 'Reset All Preferences',
-            subtitle: 'Restore default Copilot trigger, shortcut, dock, and delivery settings',
+            title: 'Reset preferences',
+            subtitle: 'Restore all settings to their defaults.',
             activatable: false,
         });
         const resetAllButton = new Gtk.Button({
