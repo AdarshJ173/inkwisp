@@ -221,6 +221,7 @@ def load_clips_from_args(
     manifest_path: str | None,
     clip_ids: list[str] | None,
     max_clips: int | None,
+    max_duration_s: float | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve clip list from explicit WAV paths and/or a benchmark manifest.jsonl."""
     clips: list[dict[str, Any]] = []
@@ -236,15 +237,23 @@ def load_clips_from_args(
                 cid = str(row.get("id", ""))
                 if wanted is not None and cid not in wanted:
                     continue
-                audio_p = Path(os.path.expanduser(str(row["audio_path"])))
+                dur = row.get("duration_s")
+                if max_duration_s is not None and dur is not None and float(dur) > max_duration_s:
+                    continue
+                raw_audio = row.get("audio_relpath") or row.get("audio_path")
+                if not raw_audio:
+                    raise ValueError(f"Manifest row {cid!r} missing audio_relpath/audio_path")
+                audio_p = Path(os.path.expanduser(str(raw_audio)))
                 if not audio_p.is_absolute():
                     audio_p = (mpath.parent / audio_p).resolve()
+                ref_val = row.get("reference") if "reference" in row else row.get("ref")
+                cat_val = row.get("subset") or row.get("category") or "unknown"
                 clips.append(
                     {
                         "id": cid or audio_p.stem,
                         "path": audio_p,
-                        "ref": row.get("ref"),
-                        "category": row.get("category", "unknown"),
+                        "ref": ref_val,
+                        "category": str(cat_val),
                     }
                 )
     for wp in wav_paths:
@@ -692,6 +701,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--max-clips", type=int, default=None, help="Optional clip count cap.")
     parser.add_argument(
+        "--max-duration-s",
+        type=float,
+        default=None,
+        help="Optional duration cap in seconds (defaults to 35.0 for single-pass ONNX modes).",
+    )
+    parser.add_argument(
         "--model-dir",
         default="~/.cache/inkwisp/models/cohere-transcribe-2.0-nano-onnx/6ce832f4e483165db459b89e41fddb5fa764778f",
         help="Local offline ONNX model directory.",
@@ -704,7 +719,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", default=None, help="Optional path to save JSON report.")
     args = parser.parse_args(argv)
 
-    clips = load_clips_from_args(args.wav, args.manifest, args.clip_id, args.max_clips)
+    max_dur = args.max_duration_s
+    if max_dur is None and args.mode != "dsp-cpu":
+        max_dur = 35.0
+
+    clips = load_clips_from_args(
+        args.wav, args.manifest, args.clip_id, args.max_clips, max_duration_s=max_dur
+    )
 
     if args.mode == "dsp-cpu":
         report = run_dsp_only_benchmark(clips, repeats=args.repeats)

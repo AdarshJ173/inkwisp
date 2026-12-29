@@ -101,6 +101,45 @@ class TestDspAndWerHelpers(unittest.TestCase):
             self.assertEqual(data["aggregate"]["clips"], 1)
             self.assertGreater(data["aggregate"]["dsp_rtfx"], 10.0)
 
+    def test_manifest_loader_supports_relpath_and_duration_filter(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest = root / "manifest.jsonl"
+            manifest.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "id": "short_1",
+                                "subset": "librispeech_clean",
+                                "audio_relpath": "wav/short_1.wav",
+                                "duration_s": 3.5,
+                                "reference": "HELLO WORLD",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "id": "long_1",
+                                "subset": "long_gt35s",
+                                "audio_relpath": "wav/long_1.wav",
+                                "duration_s": 54.0,
+                                "reference": "TOO LONG",
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            clips_capped = sb.load_clips_from_args([], str(manifest), None, None, max_duration_s=35.0)
+            self.assertEqual(len(clips_capped), 1)
+            self.assertEqual(clips_capped[0]["id"], "short_1")
+            self.assertEqual(clips_capped[0]["ref"], "HELLO WORLD")
+            self.assertEqual(clips_capped[0]["category"], "librispeech_clean")
+
+            clips_all = sb.load_clips_from_args([], str(manifest), None, None, max_duration_s=None)
+            self.assertEqual(len(clips_all), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
