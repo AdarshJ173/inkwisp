@@ -6,9 +6,13 @@ import Gtk from 'gi://Gtk?version=4.0';
 import * as api from './client.js';
 import {box, button, center, group, hint, icon, label, page, row, style, tool} from './widgets.js';
 import {Dictation} from './overview.js';
+import {models} from './models.js';
+import {dictionary} from './dictionary.js';
 
 const routes = [
     ['Dictation', 'audio-input-microphone'],
+    ['Models', 'drive-harddisk', models],
+    ['Dictionary', 'insert-text', dictionary],
 ];
 
 class Desktop {
