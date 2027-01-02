@@ -1,5 +1,12 @@
 # Inkwisp Validation Report
 
+> **Current results:** [model and hardware scores](model-scores.md),
+> [paired v3 app checks](../qa/results/window-v3.json) and
+> [window tests](../qa/README.md). Native CUDA Q4 is the fastest short-clip
+> profile in the January 2027 sweep. The report below records the earlier
+> Vulkan deployment; its UI timer started later and should not be compared
+> directly with the new release-to-paste figures.
+
 Concise proof roll-up for Inkwisp (`inkwisp`, GNOME Shell extension `inkwisp-dock@inkwisp.app`) on GNOME Wayland 51.2. Selected local configuration: **`inkwisp-native-engine`** (`transcribe.cpp` v0.6.0, Cohere Transcribe 2.0 Nano GGUF `Q4_K_M`, English `clean` mode) on **`vulkan:dgpu`** (RTX 4050; explicit `--device vulkan:dgpu` fails fast, while `--device auto` falls back `vulkan:dgpu -> cuda -> vulkan:igpu -> cpu`). All figures below come from [AdarshJ173/inkwisp](https://github.com/AdarshJ173/inkwisp) artifacts.
 
 ## Host Hardware, CUDA Placement, and AMD NPU Verdict

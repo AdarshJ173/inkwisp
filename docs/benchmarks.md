@@ -1,8 +1,13 @@
 # Inkwisp ASR & Performance Benchmarks
 
+> **Current comparison:** [January 2027 profiles and scores](model-scores.md)
+> compare 14 configurations including the Rust TinyASR worker, native CUDA
+> and Vulkan on the same short clips. The report below is the previous
+> baseline, retained for its corpus construction, worker runs and cache tests.
+
 This document reports reproducible offline ASR accuracy, latency, memory, and hardware telemetry benchmarks for Inkwisp on a real Linux laptop, backed by sanitized per-sample CSV and JSON proof files in [`bench/results/`](https://github.com/AdarshJ173/inkwisp/tree/main/bench/results).
 
-## Executive Summary & Recommended Configuration
+## Earlier Vulkan baseline
 
 - **Recommended on this laptop**: **`inkwisp-native-engine`** ([`handy-computer/transcribe.cpp`](https://github.com/handy-computer/transcribe.cpp) `v0.6.0`) running pinned [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) GGUF **`Q4_K_M`** ([`handy-computer/cohere-transcribe-2.0-nano-gguf`](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf), rev `e964315c3683c5c767418452ccce0819f455ac11`, Apache-2.0) on **`vulkan:dgpu`** (NVIDIA GeForce RTX 4050 Laptop GPU) in English **`clean`** mode.
 - **WAV-to-text via CLI/daemon performance (all 40 clips, 366.16 s, 926 normalized reference words; excludes microphone capture and GUI paste, which are measured in separate QA)**:

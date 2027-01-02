@@ -1,5 +1,22 @@
 # Inkwisp Verification & Qualification Report
 
+## Standalone window and v3 indicator
+
+The [v3 receipt](../qa/results/window-v3.json) records 17 passing app checks
+on each of CUDA Q4 and Vulkan Q4 and 13 passing display checks at 2x. The
+new app timings start **before** dispatch of the first simulated key-up,
+not after the final modifier release as in older runs. See
+[timing boundaries](model-scores.md) for the exact scope and limitations.
+
+The [window test](../qa/test_desktop_window.py) installs into a temporary
+home, invokes the desktop entry and drives a private accessibility bus.
+It checks the recording indicator, comparison with public speech, clipboard
+preservation, spelling persistence, shortcut editor and failed worker
+rollback. The [commands](../qa/README.md) also cover a narrow window.
+Physical Copilot behavior and real-room audio are separate manual checks.
+
+## Historical reports
+
 This document records end-to-end desktop integration verification for Inkwisp on GNOME Shell 51 (Wayland) and PipeWire. Automated **synthetic/simulated verification** inside an isolated headless environment is explicitly separated from **physical-hardware verification** on a live user session.
 
 ## Isolated Test Environment Architecture

@@ -12,6 +12,32 @@ End-to-end automated qualification harness for Inkwisp on GNOME Shell 51 / Wayla
 
 ## Usage
 
+Build the release binary first with `cargo build --release --locked`.
+Window tests require GJS, GTK4, Adwaita, GNOME Shell, `gtk-launch`, Python
+with `dbus`, PipeWire and the English TinyASR pack. The interactive run
+also needs the public speech fixtures, AT-SPI, `wl-copy` and `wl-paste`.
+For CUDA tests install the native Q4 weights and CUDA worker as well.
+
+```sh
+# Check the standalone installer, desktop launcher, navigation and exit.
+python3 qa/test_desktop_window.py --compact --shots target/window-small
+
+# Private GTK controls, input and cancellation, same-sample comparison,
+# a saved spelling, shortcut dialog and rollback after a worker fails.
+python3 qa/test_desktop_window.py --interact --dark \
+  --cuda "$HOME/.local/share/inkwisp/bin/inkwisp-native-engine" \
+  --shots target/window-qa
+
+# Validate bundled scores and timing receipts without online requests.
+gjs -m desktop/tests/ratings.mjs
+python3 bench/profile_receipt.py
+```
+
+The full app test below uses a virtual keyboard and a GTK target. Its
+stopwatch starts before sending F23 up, including modifier release and
+5 ms polling. To test a CUDA build, replace `vulkan:dgpu` with `cuda` and use
+a separate output directory.
+
 ```bash
 # Definitive isolated app E2E (real daemon + native RTX Vulkan Q4_K_M worker + GNOME 51 extension)
 python3 qa/smoke_isolated_e2e.py \
@@ -21,8 +47,8 @@ python3 qa/smoke_isolated_e2e.py \
   --device vulkan:dgpu \
   --quantization q4_k_m \
   --runs 5 \
-  --screenshots-dir qa/results \
-  --save-json qa/results/final_app_e2e_native_vulkan_q4_k_m.json
+  --screenshots-dir target/qa-vulkan \
+  --save-json target/qa-vulkan/receipt.json
 
 # Daemon + ASR runtime suite (transcribe-file, idle unload/reload, wl-copy fallback)
 python3 qa/test_runtime_daemon_e2e.py
@@ -36,7 +62,7 @@ python3 qa/smoke_isolated_e2e.py --mode selfcheck
 
 ## Public Speech Fixtures
 
-E2E speech tests use CC BY 4.0 LibriSpeech `test-clean` clips (`ls_clean_00.wav`, `ls_clean_01.wav`, `edge_silence_1p5s.wav`, `edge_low_noise_3p0s.wav`) from [OpenSLR 12](https://www.openslr.org/12) / [Hugging Face](https://huggingface.co/datasets/openslr/librispeech_asr), prepared via:
+E2E speech tests use CC BY 4.0 LibriSpeech `test-clean` clips (`ls_clean_00.wav`, `ls_clean_01.wav`) from [OpenSLR 12](https://www.openslr.org/12) / [Hugging Face](https://huggingface.co/datasets/openslr/librispeech_asr) plus synthetic controls (`edge_silence_1p5s.wav`, `edge_low_noise_3p0s.wav`), prepared via:
 
 ```bash
 python3 bench/prepare_corpus.py
@@ -46,6 +72,7 @@ Override paths via `INKWISP_BENCH_CORPUS_DIR`, `--wav`, or `--long-wav`.
 
 ## Recorded Artifacts (`qa/results/`)
 
+- [window-v3.json](results/window-v3.json): per-run timings and 17 app checks for CUDA and Vulkan, plus 13 v3 display checks. [Window screenshots](../assets/previews/) use only virtual desktop contents. The older report below uses the previous key-release boundary.
 - `qa/results/final_app_e2e_native_vulkan_q4_k_m.json`: Sanitized final-gate JSON report (`17/17` checks passing on native RTX 4050 Vulkan `q4_k_m`, `en`, `clean`).
 - `qa/results/isolated_dock_listening.png`: Isolated headless GNOME Shell 51.2 virtual monitor during active simulated Copilot dictation (live dock waveform + GNOME mic indicator).
 - `qa/results/isolated_dock_pasted.png`: Isolated headless GNOME Shell 51.2 virtual monitor immediately after release (pasted sentence + green dock confirmation + mic indicator cleared).
