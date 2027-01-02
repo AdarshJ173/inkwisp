@@ -67,6 +67,7 @@ node_modules/
 *.wav
 *.flac
 *.mp3
+!/site/assets/voice.mp3
 *.ogg
 *.opus
 *.m4a

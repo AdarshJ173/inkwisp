@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Inkwisp</title>
+  <defs>
+    <!-- Deep obsidian-indigo liquid ink gradient -->
+    <radialGradient id="inkBody" cx="35%" cy="30%" r="76%" fx="32%" fy="26%">
+      <stop offset="0%" stop-color="#2e385c"/>
+      <stop offset="28%" stop-color="#171d33"/>
+      <stop offset="68%" stop-color="#090c16"/>
+      <stop offset="100%" stop-color="#030408"/>
+    </radialGradient>
+    <!-- Sculptural lower meniscus depth bounce -->
+    <radialGradient id="inkMeniscus" cx="50%" cy="94%" r="54%">
+      <stop offset="0%" stop-color="#4e6196" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#242e4d" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#06080f" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Tactile specular liquid catchlight on upper-left cheek -->
+    <linearGradient id="inkGloss" x1="20%" y1="16%" x2="54%" y2="76%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.30"/>
+      <stop offset="48%" stop-color="#c4d1f2" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <!-- Signature OLED luminous rim matching the Inkwisp bottom dock -->
+    <linearGradient id="inkRim" x1="16%" y1="8%" x2="86%" y2="94%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="32%" stop-color="#f4eade" stop-opacity="0.44"/>
+      <stop offset="68%" stop-color="#8b9bc4" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#dce4f7" stop-opacity="0.50"/>
+    </linearGradient>
+    <!-- Subtle fluid silk crest guiding eye from halftone wave into the rising wisp -->
+    <linearGradient id="waveSilk" x1="18%" y1="82%" x2="90%" y2="12%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.0"/>
+      <stop offset="28%" stop-color="#f4eade" stop-opacity="0.34"/>
+      <stop offset="64%" stop-color="#ffffff" stop-opacity="0.58"/>
+      <stop offset="90%" stop-color="#dce3f5" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.0"/>
+    </linearGradient>
+    <!-- Ambient warm-ivory glow beneath the acoustic crest -->
+    <radialGradient id="waveHalo" cx="54%" cy="68%" r="38%">
+      <stop offset="0%" stop-color="#f4eade" stop-opacity="0.16"/>
+      <stop offset="60%" stop-color="#9aa9cf" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Glossy solid ink-bead gradients for outer dissolving wisp droplets (dual light/OLED contrast) -->
+    <radialGradient id="beadPrimary" cx="35%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#eef2fc"/>
+      <stop offset="28%" stop-color="#7c8ec0"/>
+      <stop offset="66%" stop-color="#29355c"/>
+      <stop offset="100%" stop-color="#141a30"/>
+    </radialGradient>
+    <radialGradient id="beadMid" cx="35%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#e5ebf8"/>
+      <stop offset="32%" stop-color="#889ac9"/>
+      <stop offset="72%" stop-color="#3c4d7d"/>
+      <stop offset="100%" stop-color="#232e4f"/>
+    </radialGradient>
+    <radialGradient id="beadMist" cx="36%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#dce3f5"/>
+      <stop offset="38%" stop-color="#91a2cf"/>
+      <stop offset="80%" stop-color="#55689c"/>
+      <stop offset="100%" stop-color="#3c4c7a"/>
+    </radialGradient>
+    <clipPath id="dropClip">
+      <path d="M 54 118 C 31 118 15 101 15 80 C 15 54 34 32 58 17 C 68 11 79 10 89 13 C 80 19 72 29 73 43 C 74 57 93 64 93 80 C 93 101 77 118 54 118 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Main sculpted obsidian-indigo ink drop curving gracefully into a wisp -->
+  <path d="M 54 118 C 31 118 15 101 15 80 C 15 54 34 32 58 17 C 68 11 79 10 89 13 C 80 19 72 29 73 43 C 74 57 93 64 93 80 C 93 101 77 118 54 118 Z"
+        fill="url(#inkBody)"/>
+
+  <!-- Interior liquid depth, specular sheen, and halftone acoustic waveform -->
+  <g clip-path="url(#dropClip)">
+    <path d="M 54 118 C 31 118 15 101 15 80 C 15 54 34 32 58 17 C 68 11 79 10 89 13 C 80 19 72 29 73 43 C 74 57 93 64 93 80 C 93 101 77 118 54 118 Z"
+          fill="url(#inkMeniscus)"/>
+    <circle cx="54" cy="74" r="38" fill="url(#waveHalo)"/>
+    <!-- Smooth left-cheek liquid specular reflection -->
+    <path d="M 23 79 C 22 57 37 38 56 23 C 44 40 34 59 34 80 C 34 94 40 105 51 112 C 33 109 24 96 23 79 Z"
+          fill="url(#inkGloss)"/>
+    <!-- Subtle fluid silk crest guiding the acoustic waveform into the curling wisp -->
+    <path d="M 28.5 87 C 32 82 34 70 37.5 70 C 41.5 70 43 79 46 78 C 51 76 55 56 62.5 44 C 68 35 75 24 87 15"
+          fill="none" stroke="url(#waveSilk)" stroke-width="2.1" stroke-linecap="round"/>
+    <!-- Halftone acoustic waveform matrix -->
+    <circle cx="28.5" cy="95.5" r="1.87" fill="#8f9ec2" opacity="0.36"/>
+    <circle cx="28.5" cy="87.0" r="2.99" fill="#f4eade" opacity="0.76"/>
+    <circle cx="37.0" cy="95.5" r="2.34" fill="#8f9ec2" opacity="0.43"/>
+    <circle cx="37.0" cy="87.0" r="2.54" fill="#8f9ec2" opacity="0.47"/>
+    <circle cx="37.0" cy="78.5" r="3.12" fill="#f4eade" opacity="0.85"/>
+    <circle cx="37.0" cy="70.0" r="3.70" fill="#ffffff" opacity="0.98"/>
+    <circle cx="45.5" cy="104.0" r="2.19" fill="#8f9ec2" opacity="0.41"/>
+    <circle cx="45.5" cy="95.5" r="2.39" fill="#8f9ec2" opacity="0.45"/>
+    <circle cx="45.5" cy="87.0" r="2.75" fill="#8f9ec2" opacity="0.50"/>
+    <circle cx="45.5" cy="78.5" r="3.56" fill="#ffffff" opacity="0.98"/>
+    <circle cx="54.0" cy="104.0" r="2.16" fill="#8f9ec2" opacity="0.41"/>
+    <circle cx="54.0" cy="95.5" r="2.34" fill="#8f9ec2" opacity="0.44"/>
+    <circle cx="54.0" cy="87.0" r="2.48" fill="#8f9ec2" opacity="0.46"/>
+    <circle cx="54.0" cy="78.5" r="2.67" fill="#8f9ec2" opacity="0.49"/>
+    <circle cx="54.0" cy="70.0" r="3.12" fill="#f4eade" opacity="0.86"/>
+    <circle cx="54.0" cy="61.5" r="3.67" fill="#ffffff" opacity="0.98"/>
+    <circle cx="62.5" cy="104.0" r="2.19" fill="#8f9ec2" opacity="0.41"/>
+    <circle cx="62.5" cy="95.5" r="2.28" fill="#8f9ec2" opacity="0.43"/>
+    <circle cx="62.5" cy="87.0" r="2.47" fill="#8f9ec2" opacity="0.45"/>
+    <circle cx="62.5" cy="78.5" r="2.54" fill="#8f9ec2" opacity="0.48"/>
+    <circle cx="62.5" cy="70.0" r="2.89" fill="#f4eade" opacity="0.82"/>
+    <circle cx="62.5" cy="61.5" r="3.36" fill="#ffffff" opacity="0.96"/>
+    <circle cx="62.5" cy="53.0" r="3.77" fill="#ffffff" opacity="0.98"/>
+    <circle cx="71.0" cy="95.5" r="2.33" fill="#8f9ec2" opacity="0.43"/>
+    <circle cx="71.0" cy="87.0" r="2.52" fill="#8f9ec2" opacity="0.47"/>
+    <circle cx="71.0" cy="78.5" r="2.99" fill="#f4eade" opacity="0.84"/>
+    <circle cx="71.0" cy="70.0" r="3.68" fill="#ffffff" opacity="0.98"/>
+    <circle cx="79.5" cy="95.5" r="1.83" fill="#8f9ec2" opacity="0.35"/>
+    <circle cx="79.5" cy="87.0" r="2.78" fill="#f4eade" opacity="0.74"/>
+    <!-- Ascending luminous dots inside the wisp neck -->
+    <circle cx="63.0" cy="44.0" r="3.35" fill="#ffffff" opacity="0.96"/>
+    <circle cx="67.5" cy="35.0" r="2.85" fill="#f4eade" opacity="0.90"/>
+    <circle cx="74.5" cy="26.5" r="2.35" fill="#f4eade" opacity="0.84"/>
+    <circle cx="82.5" cy="19.5" r="1.85" fill="#e2e8f7" opacity="0.74"/>
+  </g>
+
+  <!-- Signature crisp luminous OLED rim highlight -->
+  <path d="M 54 118 C 31 118 15 101 15 80 C 15 54 34 32 58 17 C 68 11 79 10 89 13 C 80 19 72 29 73 43 C 74 57 93 64 93 80 C 93 101 77 118 54 118 Z"
+        fill="none" stroke="url(#inkRim)" stroke-width="1.85" stroke-linejoin="round"/>
+
+  <!-- Dissolving solid glossy ink-wisp droplets trailing gracefully into air -->
+  <circle cx="94.0" cy="15.8" r="3.60" fill="url(#beadPrimary)" opacity="0.98"/>
+  <circle cx="104.2" cy="14.4" r="2.75" fill="url(#beadMid)" opacity="0.92"/>
+  <circle cx="112.8" cy="16.4" r="1.95" fill="url(#beadMist)" opacity="0.82"/>
+  <circle cx="88.0" cy="27.2" r="2.35" fill="url(#beadPrimary)" opacity="0.90"/>
+  <circle cx="98.0" cy="25.4" r="1.85" fill="url(#beadMid)" opacity="0.82"/>
+  <circle cx="107.0" cy="26.8" r="1.35" fill="url(#beadMist)" opacity="0.72"/>
+  <circle cx="93.5" cy="36.8" r="1.40" fill="url(#beadMist)" opacity="0.70"/>
+</svg>
