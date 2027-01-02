@@ -10,6 +10,7 @@ BUILD_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/inkwisp/native-build"
 INSTALL_BIN="${INKWISP_NATIVE_BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/inkwisp/bin}/inkwisp-native-engine"
 VULKAN_OPT="auto"
 CUDA_OPT="auto"
+PORTABLE=0
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
 # Pinned Khronos SPIRV-Headers fallback (MIT) for Linux distros without SPIRV-HeadersConfig.cmake.
@@ -26,6 +27,7 @@ Options:
   --build-dir PATH          External build cache dir (default: $XDG_CACHE_HOME/inkwisp/native-build)
   --vulkan=auto|on|off      Vulkan backend policy (default: auto)
   --cuda=auto|on|off        CUDA backend policy (default: auto)
+  --portable                Do not assume the build machine's CPU instructions
   --jobs N                  Parallel build jobs (default: nproc)
   -h, --help                Show help
 EOF
@@ -68,6 +70,10 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || { echo "error: --cuda requires auto|on|off" >&2; exit 2; }
             CUDA_OPT="$2"
             shift 2
+            ;;
+        --portable)
+            PORTABLE=1
+            shift
             ;;
         --jobs)
             [[ $# -ge 2 ]] || { echo "error: --jobs requires a number" >&2; exit 2; }
@@ -222,6 +228,7 @@ SUFFIX=""
 [[ "$USE_VULKAN" -eq 1 ]] && SUFFIX="${SUFFIX}-vk"
 [[ "$USE_CUDA" -eq 1 ]] && SUFFIX="${SUFFIX}-cu"
 [[ -z "$SUFFIX" ]] && SUFFIX="-cpu"
+[[ "$PORTABLE" -eq 1 ]] && SUFFIX="${SUFFIX}-portable"
 
 TRANSCRIBE_BUILD="$BUILD_ROOT/build-${ENGINE_TAG}${SUFFIX}"
 if [[ ! -f "$TRANSCRIBE_BUILD/src/libtranscribe.a" ]]; then
@@ -237,6 +244,9 @@ if [[ ! -f "$TRANSCRIBE_BUILD/src/libtranscribe.a" ]]; then
         -DTRANSCRIBE_VULKAN=$([[ "$USE_VULKAN" -eq 1 ]] && echo ON || echo OFF)
         -DTRANSCRIBE_CUDA=$([[ "$USE_CUDA" -eq 1 ]] && echo ON || echo OFF)
     )
+    if [[ "$PORTABLE" -eq 1 ]]; then
+        CMAKE_FLAGS+=(-DTRANSCRIBE_X86_CONSERVATIVE=ON -DGGML_NATIVE=OFF)
+    fi
     if [[ "$USE_CUDA" -eq 1 ]]; then
         CUDA_ARCH="native"
         if command -v nvidia-smi >/dev/null 2>&1; then

@@ -1,0 +1,63 @@
+name: Build release binaries
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.component }} / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        component: [core, native]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare native runner
+        run: |
+          mkdir -p payload/bin payload/licenses
+          echo "ARCH=$(uname -m)" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config
+      - name: Compile Rust, TinyASR and model manager
+        if: matrix.component == 'core'
+        run: |
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libclang-dev
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          cargo build --locked --release
+          install -m755 target/release/inkwisp payload/bin/
+          python3 packaging/release/notices.py > payload/licenses/RUST-NOTICES.txt
+          payload/bin/inkwisp --version
+          payload/bin/inkwisp models list | jq -e 'length == 44'
+          if ldd payload/bin/inkwisp | grep -Eq 'not found|libcrypto-awslc'; then exit 1; fi
+      - name: Compile the portable CPU and Vulkan worker
+        if: matrix.component == 'native'
+        run: |
+          sudo apt-get install -y --no-install-recommends libssl-dev libvulkan-dev glslc
+          ./native/build.sh --portable --cuda=off --vulkan=on --jobs 3 \
+            --install-bin "$PWD/payload/bin/inkwisp-native-engine"
+          src="$HOME/.cache/inkwisp/native-build/transcribe.cpp-$(jq -r .engine.commit native/manifest.json)"
+          cp "$src/LICENSE" payload/licenses/TRANSCRIBE-LICENSE
+          cp "$src/THIRD-PARTY-LICENSES.md" payload/licenses/TRANSCRIBE-NOTICES.md
+          payload/bin/inkwisp-native-engine info --json | jq -e '.devices | any(.device=="cpu")'
+      - name: Check linked libraries and preserve executable modes
+        run: |
+          for exe in payload/bin/*; do file "$exe"; ldd "$exe"; done
+          git rev-parse HEAD > "payload/${{ matrix.component }}.commit"
+          tar -C payload -czf "${{ matrix.component }}-$ARCH.tar.gz" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.component }}-${{ env.ARCH }}
+          path: ${{ matrix.component }}-${{ env.ARCH }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
