@@ -94,7 +94,7 @@ function downloads() {
   const version = '0.1.0';
   const url = 'https://github.com/AdarshJ173/inkwisp/releases/download/v' + version + '/';
   const formats = [
-    ['Flatpak', 'flatpak', [8430576, 7744904], 'Use the clipboard on any desktop with Flatpak and PipeWire. The GNOME 50 runtime downloads separately if needed. Run in your download folder:'],
+    ['Flatpak', 'flatpak', [8430576, 7744904], 'Clipboard mode on Wayland or X11 with PipeWire. No GNOME extension. Flatpak downloads the GNOME 50 runtime if needed. Run in your download folder:'],
     ['Ubuntu, Debian, Mint', 'deb', [18007718, 17564456], 'For Ubuntu 24.04+, Debian 13+ or Mint 22+. Includes the optional GNOME extension. Run in your download folder:'],
     ['Fedora', 'rpm', [18388279, 17869360], 'For recent Fedora desktops with glibc 2.39 or newer. Includes the optional GNOME extension. Run in your download folder:'],
     ['openSUSE Tumbleweed', 'rpm', [18388279, 17869360], 'Install the local RPM with Zypper. If a dependency is unavailable, use Flatpak instead. Run in your download folder:'],
