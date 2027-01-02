@@ -1,77 +1,112 @@
 <p align="center">
-  <img src="assets/icons/hicolor/scalable/apps/inkwisp.svg" alt="" width="88" height="88">
+  <a href="https://adarshj173.github.io/inkwisp/">
+    <img src="site/assets/cover.jpg" alt="Inkwisp: offline dictation for Linux" width="100%">
+  </a>
 </p>
-<h1 align="center">Inkwisp</h1>
-<p align="center">Offline dictation for Linux. Keep your spellings when you switch models.</p>
 
-If a recognizer writes “ink wisp” every time you say “Inkwisp”, teach the app
-once. Record one sentence in **Voice check** and see what each model heard,
-what the dictionary changed and how long recognition took. Nothing from the
-test goes to the clipboard or a transcript history.
+<p align="center">
+  <a href="https://adarshj173.github.io/inkwisp/#download"><strong>Download for Linux</strong></a>
+  &nbsp; · &nbsp; <a href="docs/installation.md">Install</a>
+  &nbsp; · &nbsp; <a href="docs/model-scores.md">Benchmarks</a>
+  &nbsp; · &nbsp; <a href="CONTRIBUTING.md">Contribute</a>
+  &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+</p>
 
-[![Inkwisp model library showing accuracy, speed and available downloads](assets/previews/window-models.png)](docs/model-scores.md)
+## Offline dictation for Linux
 
-[Dictation](assets/previews/window-dictation.png) ·
-[Score details](assets/previews/window-benchmark.png) ·
-[Voice check](assets/previews/window-voice-check.png) ·
-[Dictionary](assets/previews/window-dictionary.png) ·
-[Preferences](assets/previews/window-preferences.png) ·
-[Recording indicator](assets/previews/window-indicator.png)
+If a speech model writes “ink wisp” when you say “Inkwisp”, teach it the
+spelling once. **The dictionary belongs to you, not the model.** Change
+recognizers and the correction still works. In Voice check, say one sentence
+and compare what two models heard, what the dictionary fixed and how long
+each took. Nothing from that test goes to your clipboard.
 
-## Get started
+<p align="center">
+  <a href="assets/previews/window-models.png"><img src="site/assets/models.webp" width="49%" alt="Models, with local speed and language accuracy estimates"></a>
+  <a href="assets/previews/window-voice-check.png"><img src="site/assets/voice-check.webp" width="49%" alt="Voice check comparing two models on the same recording"></a>
+</p>
+<p align="center">
+  <a href="https://adarshj173.github.io/inkwisp/#preview">Explore all five windows</a>
+  &nbsp; · &nbsp; <a href="assets/previews/window-indicator.png">Recording indicator</a>
+  &nbsp; · &nbsp; <a href="assets/previews/window-benchmark.png">Score details</a>
+</p>
 
-Run the installer from this checkout as your normal user. For a small CPU
-installation, start with [Telegram TinyASR](https://huggingface.co/TelegramMessenger/TinyASR).
-The English, Russian and Ukrainian pack plus its shared voice detector is
-33.7 MiB. No GPU or Python inference environment is needed.
+## Install
+
+**[Choose your Linux download](https://adarshj173.github.io/inkwisp/#download)** for x86-64 or ARM64.
+The [first release](https://github.com/AdarshJ173/inkwisp/releases/tag/v0.1.0)
+includes CPU and Vulkan workers. No compiler or Python inference environment
+is needed.
+
+| Pick | When to use it |
+| --- | --- |
+| Flatpak | You want clipboard dictation with the GTK libraries supplied by a shared runtime. |
+| DEB, RPM or Arch package | You want a desktop launcher, a user service and optional GNOME integration on a recent distribution. |
+| AppImage | You already have GJS, GTK, libadwaita and PipeWire and prefer one executable. |
+| Per-user archive | You want to install without root and start with the small TinyASR pack. |
+
+Run `uname -m` if you are unsure of your processor. Check the
+[requirements and checksums](docs/installation.md#install-a-release)
+before installing. The packages are unsigned.
+
+1. Open **Inkwisp** and go to **Models**. Pick a language, download the pack
+   and select **Use model**. Telegram TinyASR for English, Russian and
+   Ukrainian takes 33.7 MiB with its speech detector and runs on the CPU.
+2. In **Dictation**, start the service if prompted. Click the microphone
+   once to start and again to finish. Paste the result with Ctrl+V.
+3. Use **Voice check** to compare models or **Dictionary** to correct a
+   name. Ctrl+1 through Ctrl+5 switch pages. **Preferences** controls the
+   microphone, shortcuts, delivery, recording limits and idle unloading.
+
+<details>
+<summary>GNOME, Wayland, X11 and shortcuts</summary>
+
+On GNOME Shell 48 to 51, enable **Inkwisp Dock** in Extensions. A new login
+may be needed after installation. Hold the Copilot key to talk, double-tap
+for hands-free dictation, or toggle with Super+Alt+V. Escape cancels.
+Focus-checked paste requires the GNOME bridge. A changed target falls back
+to copy. Detected password fields and lock screens cancel delivery.
+
+On other desktops, bind `inkwisp toggle` in your desktop settings. For
+push-to-talk, bind `inkwisp start` on press and `inkwisp stop` on release.
+Use `inkwisp cancel` to discard. Clipboard delivery uses wl-copy on Wayland
+or xclip/xsel on X11. The Flatpak keeps its own settings and models and does
+not install or control the host extension.
+
+</details>
+
+<details>
+<summary>Build from source, including CUDA and ONNX</summary>
+
+Install the [build dependencies](docs/installation.md#build-from-source).
+From a checkout, run as your normal user:
 
 ```sh
 ./install.sh --backend tinyasr
-inkwisp window
+~/.local/bin/inkwisp window
 ```
 
-For a GPU installation, use [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
-instead. Automatic builds try the available Vulkan and CUDA toolchains and
-include the CPU fallback. The Rust executable also supports TinyASR.
+For [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+with the available Vulkan or CUDA toolchains and a CPU fallback:
 
 ```sh
 ./install.sh --backend native --device auto --variant q4_k_m
 ```
 
-See [dependencies, explicit CUDA and upgrade instructions](docs/installation.md).
-Upgrades keep the current configuration unless you pass `--reconfigure`.
-A bare `./install.sh` retains the original ONNX CPU default. To remove the
-app but keep your configuration and cached models, run `./uninstall.sh`.
+The built-in TinyASR worker is available in both builds. A bare
+`./install.sh` installs the optional ONNX CPU environment. Upgrades keep
+your configuration unless you pass `--reconfigure`. See the
+[installation guide](docs/installation.md) for updates and removal.
 
-## Use it
+</details>
 
-Open **Inkwisp** from desktop search or run `inkwisp window`. Login starts
-only the service; reopening the launcher raises one window. Closing the
-window leaves dictation available.
+## What stays on your computer
 
-| Page | Shortcut | What you can do |
-| --- | --- | --- |
-| Dictation | Ctrl+1 | Start, finish or cancel. Check the microphone, model, shortcut and service. |
-| Models | Ctrl+2 | Search 44 packs, download and verify weights, switch language or processor, compare scores, and remove inactive packs. |
-| Voice check | Ctrl+3 | Test one or two installed models on one recording or WAV. Add the expected words to count errors before and after corrections. |
-| Dictionary | Ctrl+4 | Add, edit, remove or undo a spelling rule. Longer whole-phrase matches win. |
-| Preferences | Ctrl+5 | Choose the microphone, GNOME shortcuts and delivery, indicator, speech detection, recording limits, threads and idle unloading. |
+Dictation runs locally after a model download. The microphone opens for
+recording, not while idle. Inkwisp keeps no recording or transcript history.
+Dictionary entries live in your settings as plain text. Other apps, including
+clipboard managers, can retain copied text. See the [delivery rules](docs/focus.md).
 
-**On GNOME Wayland**, hold the Copilot key and release to finish, or double-tap
-to start hands-free dictation and double-tap again to stop. Super+Alt+V
-toggles recording; Escape cancels it. The five-bar indicator is hidden by
-default when idle. Hover during recording for elapsed time and controls.
-After an extension upgrade, log out and back in once when convenient to load
-version 3. The window works immediately.
-
-**On other Linux desktops**, use the window or bind `inkwisp toggle` to a
-desktop shortcut. For push-to-talk, bind `inkwisp start` on press and
-`inkwisp stop` on release. Use `inkwisp cancel` to discard. Without the GNOME
-bridge, delivery is clipboard-only via `wl-copy` on Wayland or `xclip`/`xsel`
-on X11. GNOME is the end-to-end tested desktop, not a claim of parity on every
-compositor.
-
-## What the scores mean
+## How fast is it?
 
 Click either bar to see language coverage, the selected processor, median
 and 95th-percentile timing, load time and worker RAM. **Accuracy** summarizes
@@ -103,21 +138,17 @@ See [all 14 profiles, formulas and caveats](docs/model-scores.md),
 [1,120 timed samples](bench/results/window-profiles.csv) and
 [the UI test results](qa/results/window-v3.json).
 
-## Privacy and delivery
+## Contribute
 
-- **Local processing:** model downloads are explicit and SHA-256 checked. Dictation and Voice check run offline. The window does not receive final dictation text from the daemon.
-- **No built-in history:** microphone capture opens only for recording. The app does not archive recordings or transcripts. Saved dictionary entries are plain text in your settings. Other applications, including clipboard managers, may keep copies.
-- **Focus checks:** GNOME can paste into the same confirmed editable field or terminal, never send Enter. Ambiguous or changed focus falls back to copy. Detected password fields or lock screens cancel. Other desktops cannot provide the same field-level guarantees.
+Read the [contributor guide](CONTRIBUTING.md) or [report a Linux compatibility issue](https://github.com/AdarshJ173/inkwisp/issues/new/choose).
+You can run the core checks without a GPU or a microphone.
 
-## Development and evidence
+[Architecture](docs/architecture.md) · [Worker protocol](engine/PROTOCOL.md) ·
+[GNOME tests](qa/README.md) · [Release builds](packaging/release/README.md) ·
+[Security](SECURITY.md)
 
-- [Installation and updating](docs/installation.md) · [Architecture](docs/architecture.md) · [Focus and paste safety](docs/focus.md)
-- [Why this design and how it compares](docs/linux-dictation.md) · [Isolated desktop QA](qa/README.md) · [Hardware and NPU audit](docs/acceleration.md)
-- [TinyASR upstream](https://github.com/dkaraush/tinyasr) · [Pinned weights](engine/models/tinyasr.json) · [Native GGUF engine](native/README.md) · [Worker protocol](engine/PROTOCOL.md)
-
-The [Telegram](https://huggingface.co/TelegramMessenger/TinyASR) and
-[Cohere](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
-model cards specify Apache-2.0. Other runtimes, exports and
-[public speech fixtures](bench/corpus_spec.json) have their own terms.
-The Voice check screenshot uses [LibriSpeech test-clean](https://www.openslr.org/12),
-utterance 6930-75918-0000, CC BY 4.0.
+Inkwisp is [MIT licensed](LICENSE). [TinyASR](https://github.com/dkaraush/tinyasr),
+the speech models, fonts, clipboard utilities and public speech samples keep
+their [own licenses](THIRD_PARTY.md). The website and Voice check image use
+[LibriSpeech](https://www.openslr.org/12) sample 6930-75918-0000 under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
