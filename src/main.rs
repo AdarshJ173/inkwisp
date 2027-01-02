@@ -32,6 +32,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Manage local speech packs. Only download makes a network request.
+    Models {
+        #[command(subcommand)]
+        command: inkwisp::models::ModelCommand,
+    },
     /// Run the persistent Inkwisp background runtime daemon
     Daemon {
         /// Override ASR backend (onnx, native, or auto)
@@ -129,6 +134,13 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
+        Commands::Models { command } => match inkwisp::models::run(command, &config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Commands::Daemon {
             backend,
             engine_bin,

@@ -6,6 +6,7 @@ pub mod doctor;
 pub mod dsp;
 pub mod engine;
 pub mod ipc;
+pub mod models;
 pub mod privacy;
 pub mod protocol;
 pub mod screensaver;
