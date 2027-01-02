@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#fdfdfd">
+  <title>Inkwisp · Offline dictation for Linux</title>
+  <meta name="description" content="Download Inkwisp for Linux. Dictate offline, compare speech models on your own voice and keep your dictionary when you switch. Open source under MIT.">
+  <link rel="canonical" href="https://adarshj173.github.io/inkwisp/">
+  <meta property="og:title" content="Inkwisp · Offline dictation for Linux">
+  <meta property="og:description" content="One dictionary for all your local speech models. Available for x86-64 and ARM64.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://adarshj173.github.io/inkwisp/">
+  <meta property="og:image" content="https://adarshj173.github.io/inkwisp/assets/cover.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/inkwisp.svg" type="image/svg+xml">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="assets/fonts/newsreader.woff2">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="assets/fonts/newsreader-italic.woff2">
+  <link rel="stylesheet" href="ink.css">
+  <script src="ink.js" defer></script>
+</head>
+<body id="top">
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" class="symbols">
+    <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M5 5h14v14"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3q0 2 2 2h12q2 0 2-2v-3"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4q0-1-2-1H5Q3 3 3 5v10q0 1 2 1"/></symbol>
+  </svg>
+  <a href="#download" class="skip">Skip to downloads</a>
+  <header class="wrap">
+    <a href="#top" class="brand"><img src="assets/inkwisp.svg" width="44" height="44" alt="">Inkwisp</a>
+    <nav aria-label="Main">
+      <a href="#preview">Preview</a>
+      <a href="#download">Install</a>
+      <a href="https://github.com/AdarshJ173/inkwisp">GitHub <svg class="icon"><use href="#out"/></svg></a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="portrait"><img src="assets/voice.webp" alt="" fetchpriority="high" width="1254" height="1254"></div>
+      <div class="wrap">
+        <h1 id="title">Offline dictation<br>for <em>Linux.</em></h1>
+        <div class="actions">
+          <a class="button" href="#download"><svg class="icon"><use href="#save"/></svg>Download for Linux</a>
+          <button id="sample" hidden type="button" aria-label="Play a sample and see the transcript" title="Play a sample and see the transcript">
+            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+              <path class="play" d="M4 3.2q0-1.6 1.55-.75l9.6 5.55q1.55 1 0 2l-9.6 5.55Q4 16.4 4 14.8Z"/>
+              <path class="pause" d="M3 2h4v14H3zm8 0h4v14h-4z"/>
+            </svg>
+            <span id="wave" aria-hidden="true"></span>
+            <span id="time" aria-hidden="true">0:04</span>
+          </button>
+        </div>
+        <audio id="audio" src="assets/voice.mp3" preload="none"></audio>
+        <output id="words" aria-live="polite"></output>
+      </div>
+    </section>
+
+    <section class="preview" id="preview" aria-label="Inkwisp app preview">
+      <div class="wrap">
+        <div class="views" aria-label="Choose a window" role="group">
+          <button type="button" data-view="dictation" aria-pressed="true">Dictation</button>
+          <button type="button" data-view="models" aria-pressed="false">Models</button>
+          <button type="button" data-view="voice-check" aria-pressed="false">Voice check</button>
+          <button type="button" data-view="dictionary" aria-pressed="false">Dictionary</button>
+          <button type="button" data-view="preferences" aria-pressed="false">Preferences</button>
+        </div>
+        <a id="screen" href="assets/dictation.webp" aria-label="Enlarge the Dictation window">
+          <img src="assets/dictation.webp" width="1000" height="736" alt="Inkwisp's Dictation window with microphone, model and shortcut controls" loading="lazy">
+        </a>
+      </div>
+    </section>
+
+    <section class="download wrap" id="download" aria-labelledby="get">
+      <div class="row">
+        <h2 id="get">Download</h2>
+        <div id="architecture" role="group" aria-label="Processor architecture" hidden>
+          <button type="button" data-arch="x86_64" aria-pressed="true">x86-64</button>
+          <button type="button" data-arch="aarch64" aria-pressed="false">ARM64</button>
+        </div>
+      </div>
+      <div class="installer" hidden>
+        <div id="packages" role="group" aria-label="Choose a Linux package"></div>
+        <div class="instructions">
+          <div class="file-line">
+            <a class="button" id="file" href="https://github.com/AdarshJ173/inkwisp/releases/latest"><svg class="icon"><use href="#save"/></svg><span>Download</span></a>
+            <span id="size"></span>
+          </div>
+          <p id="requirements" aria-live="polite"></p>
+          <div class="command">
+            <pre><code id="command"></code></pre>
+            <button type="button" id="copy-command" title="Copy command" aria-label="Copy install command"><svg class="icon"><use href="#copy"/></svg></button>
+          </div>
+          <span role="status" id="copied"></span>
+          <p id="first-run">Open Inkwisp, choose a language pack in Models and select <strong>Use model</strong>.</p>
+        </div>
+      </div>
+      <div class="references">
+        <a href="https://github.com/AdarshJ173/inkwisp/releases/tag/v0.1.0">All files · v0.1.0 <svg class="icon"><use href="#out"/></svg></a>
+        <a href="https://github.com/AdarshJ173/inkwisp/releases/download/v0.1.0/SHA256SUMS">Checksums</a>
+        <a href="https://github.com/AdarshJ173/inkwisp/blob/main/docs/installation.md">Install guide</a>
+      </div>
+      <details>
+        <summary>Which download fits my computer?</summary>
+        <p>Run <code>uname -m</code> in a terminal. For <code>x86_64</code> choose x86-64 (Intel or AMD). For <code>aarch64</code> choose ARM64. No 32-bit build is available.</p>
+        <p>Choose Flatpak for clipboard dictation without installing GTK yourself. For GNOME shortcuts and automatic paste, choose a native package or the per-user archive. Other desktops can bind <code>inkwisp toggle</code> to a shortcut and paste from the clipboard.</p>
+      </details>
+      <details>
+        <summary>Which model should I start with?</summary>
+        <p>Try a Telegram TinyASR pack for your language. The English, Russian and Ukrainian pack takes 33.7 MiB including its speech detector. It runs on the CPU. For a Vulkan GPU, try Cohere Nano Q4.</p>
+        <p>Record one sentence in Voice check and compare two installed models. If both misspell a name, add the correction once in Dictionary. It stays in effect when you switch models.</p>
+        <p>Speed estimates use <a href="https://github.com/AdarshJ173/inkwisp/blob/main/docs/model-scores.md">saved measurements</a>, not a background benchmark. CUDA and ONNX need a separate source install.</p>
+      </details>
+      <details>
+        <summary>Where does my voice go?</summary>
+        <p>After the model download, dictation runs on your computer without an account or internet connection. Inkwisp keeps no recording or transcript history. Your clipboard manager may keep copied text.</p>
+        <p>The play button here uses a <a href="https://github.com/AdarshJ173/inkwisp/blob/main/site/assets/asset-manifest.md">public LibriSpeech clip</a> and a saved TinyASR transcript. The site never asks for microphone access.</p>
+      </details>
+      <details>
+        <summary>How do I check a download?</summary>
+        <p>Save <a href="https://github.com/AdarshJ173/inkwisp/releases/download/v0.1.0/SHA256SUMS">SHA256SUMS</a> next to the file. Run <code>sha256sum -c SHA256SUMS --ignore-missing</code> there. Your filename should say <code>OK</code>. These packages are unsigned. Checksums detect damaged downloads, not a compromised publisher.</p>
+      </details>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="#top" class="brand"><img width="44" height="44" alt="" src="assets/inkwisp.svg">Inkwisp</a>
+    <nav aria-label="Community">
+      <a href="https://github.com/AdarshJ173/inkwisp/blob/main/CONTRIBUTING.md">Contribute</a>
+      <a href="https://github.com/AdarshJ173/inkwisp/issues">Issues</a>
+      <a href="https://github.com/AdarshJ173/inkwisp/blob/main/LICENSE">MIT license</a>
+      <a href="https://github.com/AdarshJ173/inkwisp/blob/main/site/assets/asset-manifest.md">Credits</a>
+    </nav>
+  </footer>
+  <dialog aria-label="Full-size application preview">
+    <form method="dialog"><button aria-label="Close preview" type="submit"><svg class="icon" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></svg></button></form>
+    <img width="1000" height="736" alt="">
+  </dialog>
+</body>
+</html>
