@@ -104,6 +104,8 @@ struct ActiveCaptureSession {
 
 pub struct DaemonRuntime {
     config: RwLock<Config>,
+    // Never queue an old key press behind a potentially slow model load.
+    settings_gate: RwLock<()>,
     config_path: PathBuf,
     socket_path: PathBuf,
     audio_backend: Arc<dyn AudioCaptureBackend>,
@@ -129,6 +131,7 @@ impl DaemonRuntime {
         let engine = Arc::new(EngineManager::new(config.clone()));
         Arc::new(Self {
             config: RwLock::new(config),
+            settings_gate: RwLock::new(()),
             config_path,
             socket_path,
             audio_backend,
@@ -208,6 +211,7 @@ impl DaemonRuntime {
                     if unload_s == 0 {
                         continue;
                     }
+                    let Ok(_exclusive) = rt.settings_gate.try_write() else { continue };
                     let is_idle_ready = {
                         let c = rt.coordinator.lock().await;
                         c.state() == DockState::Idle && c.engine_ready()
@@ -262,7 +266,12 @@ impl DaemonRuntime {
                 }
                 _ = sighup.recv() => {
                     info!("received SIGHUP; reloading config");
-                    let _ = self.reload_config().await;
+                    let rt = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = rt.reload_config().await {
+                            warn!(error = %e, "config reload rejected");
+                        }
+                    });
                 }
                 _ = self.shutdown.notified() => {
                     info!("received IPC shutdown; exiting cleanly");
@@ -465,7 +474,17 @@ impl DaemonRuntime {
     }
 
     async fn handle_command(self: &Arc<Self>, req: ClientRequest) -> CommandReply {
-        *self.last_activity.lock().await = Instant::now();
+        let _session = if matches!(req, ClientRequest::Start { .. } | ClientRequest::Toggle { .. }
+                                      | ClientRequest::TranscribeFile { .. }) {
+            match self.settings_gate.try_read() {
+                Ok(guard) => Some(guard),
+                Err(_) => return self.simple_state_reply(false, Some("Model change in progress".into())).await,
+            }
+        } else { None };
+        // An open control window or status bar must not keep a model resident.
+        if !matches!(req, ClientRequest::Status | ClientRequest::Health) {
+            *self.last_activity.lock().await = Instant::now();
+        }
         match req {
             ClientRequest::Toggle { source, focus } => {
                 let external = source.as_deref().unwrap_or("cli") != "shortcut";
@@ -590,6 +609,11 @@ impl DaemonRuntime {
     }
 
     async fn reload_config(self: &Arc<Self>) -> Result<(), String> {
+        let _exclusive = self.settings_gate.try_write()
+            .map_err(|_| "Finish the current operation before changing settings".to_owned())?;
+        if matches!(self.coordinator.lock().await.state(), DockState::Listening | DockState::Transcribing) {
+            return Err("Finish or cancel dictation before changing settings".into());
+        }
         let (new_cfg, _) = Config::load(Some(&self.config_path)).map_err(|e| e.to_string())?;
         let engine_changed = {
             let old = self.config.read().await;
@@ -603,26 +627,14 @@ impl DaemonRuntime {
                     && (old.engine.language != new_cfg.engine.language
                         || old.engine.tiny_beam != new_cfg.engine.tiny_beam))
         };
-        self.coordinator.lock().await.reload_timing(&new_cfg);
-        self.engine.update_config(new_cfg.clone()).await;
-        *self.config.write().await = new_cfg;
         if engine_changed {
-            self.coordinator.lock().await.set_engine_ready(false);
-            self.engine.shutdown().await;
-            let rt = Arc::clone(self);
-            tokio::spawn(async move {
-                match rt.engine.ensure_started().await {
-                    Ok(_) => {
-                        rt.coordinator.lock().await.set_engine_ready(true);
-                        rt.broadcast_health().await;
-                    }
-                    Err(e) => {
-                        warn!(error = %e, "engine restart failed after config reload");
-                        rt.broadcast_health().await;
-                    }
-                }
-            });
+            self.engine.replace_ready(new_cfg.clone()).await.map_err(|e| e.to_string())?;
+            self.coordinator.lock().await.set_engine_ready(true);
+        } else {
+            self.engine.update_config(new_cfg.clone()).await;
         }
+        self.coordinator.lock().await.reload_timing(&new_cfg);
+        *self.config.write().await = new_cfg;
         self.broadcast_health().await;
         Ok(())
     }
@@ -1083,6 +1095,10 @@ impl DaemonRuntime {
             }
 
             let sanitized = cfg.words.apply(join_segments(&segments));
+            if rt.engine.info().await.ready {
+                rt.coordinator.lock().await.set_engine_ready(true);
+            }
+            *rt.last_activity.lock().await = Instant::now();
             rt.finalize_delivery(session_id, sanitized, digital_silence)
                 .await;
         });

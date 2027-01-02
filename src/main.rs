@@ -334,7 +334,10 @@ fn main() -> ExitCode {
 
 fn run_simple_ipc(config: &Config, socket_override: Option<&std::path::Path>, req: &str) -> ExitCode {
     let sock = config.resolve_socket_path(socket_override);
-    match send_cli_request(&sock, req, Duration::from_secs(3)) {
+    let timeout = if req == r#"{"op":"reload"}"# {
+        Duration::from_millis(config.engine.startup_timeout_ms.saturating_add(5000))
+    } else { Duration::from_secs(3) };
+    match send_cli_request(&sock, req, timeout) {
         Ok(reply) if reply.ok => {
             if let Some(state) = reply.state {
                 println!("{}", state.as_str());

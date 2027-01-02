@@ -155,6 +155,20 @@ impl EngineManager {
         *self.config.write().await = new_cfg;
     }
 
+    /// Keep the previous worker until a candidate has passed the ready handshake.
+    pub async fn replace_ready(&self, cfg: Config) -> Result<(), EngineError> {
+        let _start = self.start_gate.lock().await;
+        let _infer = self.infer_gate.lock().await;
+        let candidate = Self::new(cfg.clone());
+        let info = candidate.ensure_started().await?;
+        let next = candidate.worker.lock().await.take();
+        let previous = std::mem::replace(&mut *self.worker.lock().await, next);
+        *self.config.write().await = cfg;
+        *self.info.write().await = info;
+        drop(previous); // kill_on_drop; both gates are held
+        Ok(())
+    }
+
     /// Ensure the warm worker process is running and ready.
     pub async fn ensure_started(&self) -> Result<EngineInfo, EngineError> {
         // Fast path when already warm.

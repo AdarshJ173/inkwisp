@@ -387,6 +387,36 @@ async fn shutdown_daemon(sock: &Path, handle: tokio::task::JoinHandle<Result<(),
 }
 
 #[tokio::test]
+async fn bad_reload_preserves_the_worker_and_words_reload_without_an_engine_restart() {
+    let h = TempHarness::new("hot-swap", 0, "ink wisp");
+    let cfg = h.base_config();
+    let backend = Arc::new(FailingAudioBackend { attempts: Arc::new(AtomicUsize::new(0)) });
+    let rt = DaemonRuntime::new(cfg.clone(), h.config_path.clone(), h.sock_path.clone(), backend);
+    let lock_path = h.lock_path.clone();
+    let handle = tokio::spawn(async move { rt.run(&lock_path, true).await });
+    wait_for_socket(&h.sock_path).await;
+    let path = h.dir.join("test.wav");
+    write_pcm16_wav(&path, &synthetic_speech_frame(16000));
+    let file = serde_json::json!({"op":"transcribe_file","wav_path":path}).to_string();
+    let result = |reply: CommandReply| reply.transcription.unwrap().text;
+    assert_eq!(result(send_cli_req(&h.sock_path, &file).await), "ink wisp");
+    fs::write(&h.config_path, "[engine]\ncommand='/no/such/worker'\n").unwrap();
+    assert!(!send_cli_req(&h.sock_path, r#"{"op":"reload"}"#).await.ok);
+    assert_eq!(result(send_cli_req(&h.sock_path, &file).await), "ink wisp");
+    let mut patched = cfg.clone();
+    patched.words = serde_json::from_str(r#"[{"spoken":"ink wisp","written":"Inkwisp"}]"#).unwrap();
+    fs::write(&h.config_path, toml::to_string(&patched).unwrap()).unwrap();
+    assert!(send_cli_req(&h.sock_path, r#"{"op":"reload"}"#).await.ok);
+    assert_eq!(result(send_cli_req(&h.sock_path, &file).await), "Inkwisp");
+    assert_eq!(h.spawn_count(), 1);
+    patched.engine.threads = Some(2);
+    fs::write(&h.config_path, toml::to_string(&patched).unwrap()).unwrap();
+    assert!(send_cli_req(&h.sock_path, r#"{"op":"reload"}"#).await.ok);
+    assert_eq!(h.spawn_count(), 2);
+    shutdown_daemon(&h.sock_path, handle).await;
+}
+
+#[tokio::test]
 async fn missing_mic_emits_error_without_stale_listening_and_zero_active_mic() {
     let h = TempHarness::new("missing-mic", 0, "unused");
     let attempts = Arc::new(AtomicUsize::new(0));
