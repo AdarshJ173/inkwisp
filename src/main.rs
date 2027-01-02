@@ -32,6 +32,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Open or raise the standalone Linux desktop window
+    Window,
     /// Compare installed models on the same short, local sample without pasting
     Compare(inkwisp::compare::Compare),
     /// Read desktop settings or apply an allowlisted JSON patch from stdin
@@ -128,6 +130,21 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Commands::TinyasrWorker(opts) = cli.command {
         return inkwisp::tiny::serve(opts);
+    }
+    if matches!(cli.command, Commands::Window) {
+        use std::os::unix::process::CommandExt;
+        let mut launch = std::process::Command::new("gjs");
+        let entry = inkwisp::config::XdgPaths::resolve().data_dir.join("desktop/main.js");
+        if !entry.is_file() {
+            eprintln!("Install the Inkwisp desktop components first (./install.sh)");
+            return ExitCode::FAILURE;
+        }
+        if let Some(config) = cli.config { launch.env("INKWISP_CONFIG", config); }
+        if let Some(socket) = cli.socket { launch.env("INKWISP_CONTROL_SOCK", socket); }
+        let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("inkwisp"));
+        let err = launch.arg("-m").arg(entry).arg(bin).exec();
+        eprintln!("Could not launch the Inkwisp desktop (requires GJS, GTK4 and libadwaita): {err}");
+        return ExitCode::FAILURE;
     }
 
     // Pure-std fast path for completions (zero config or async overhead).
@@ -361,7 +378,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Commands::TinyasrWorker(_) | Commands::Completions { .. } => unreachable!(),
+        Commands::Window | Commands::TinyasrWorker(_) | Commands::Completions { .. } => unreachable!(),
     }
 }
 
