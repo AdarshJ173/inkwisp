@@ -92,8 +92,9 @@ export function voiceCheck(ctx) {
     const working = box(false, 8, new Gtk.Spinner({spinning: true}), progress, finish, cancel);
     working.halign = center;
     working.visible = false;
+    const form = box(true, 22, selectors, box(true, 8, group('Reference', reference), info));
     const scroll = page(intro('Voice check', 'One sample, the same words for every model. Nothing is pasted or saved.'),
-        selectors, box(true, 8, group('Reference', reference), info), controls, working, results);
+        form, controls, working, results);
     let timer = 0, process = null;
     function measuring() {
         if (timer) GLib.source_remove(timer);
@@ -140,18 +141,21 @@ export function voiceCheck(ctx) {
             const wipe = button('Clear', () => {
                 clear(results);
                 reference.text = '';
+                form.visible = controls.visible = true;
                 scroll.vadjustment.value = 0;
             }, 'flat');
             const heading = label((report.audio_ms / 1000).toFixed(1) + ' s sample  ·  ' + language(report.language), 'heading');
             heading.hexpand = true;
             results.append(box(false, 8, heading, wipe));
+            if (reference.text.trim())
+                results.append(box(true, 4, hint('Reference'), label(reference.text.trim())));
             for (const data of report.models)
                 results.append(result(ctx, installed.find(p => p.id === data.id), data));
             results.append(hint('Median of three warm decodes after one warmup. No microphone or paste time. Edits count added, missing and changed words, ignoring case and punctuation.'));
-            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-                scroll.vadjustment.value = scroll.vadjustment.upper - scroll.vadjustment.page_size;
-                return GLib.SOURCE_REMOVE;
-            });
+            // Keep both results in view. Don't let an edited reference appear
+            // beside the error counts for an earlier, different sentence.
+            form.visible = false;
+            scroll.vadjustment.value = 0;
         } catch (e) {
             if (!discard && !ctx.closed) ctx.toast(e.message);
         } finally {
@@ -161,7 +165,8 @@ export function voiceCheck(ctx) {
             ctx.testing = false;
             if (!ctx.closed) {
                 working.visible = false;
-                controls.visible = selectors.sensitive = reference.sensitive = true;
+                selectors.sensitive = reference.sensitive = true;
+                controls.visible = form.visible;
                 ctx.render();
             }
         }
