@@ -792,7 +792,7 @@ def run_app_smoke(
 
         # 5. >=5 Timed Runs: Simulated ASUS Copilot Press & Hold (125,42,193) + key repeats
         #    + 3.505s CC BY 4.0 LibriSpeech `ls_clean_00.wav` -> release (193,42,125)
-        #    Measures exact wall-clock ms from last simulated key release to GTK4 paste & clipboard!
+        #    Include modifier release, IPC, and GTK4 polling from the first key-up.
         hold_runs: list[dict] = []
         paste_times_ms: list[float] = []
         clip_times_ms: list[float] = []
@@ -903,6 +903,7 @@ def run_app_smoke(
             time.sleep(0.2)
 
         results["timings"]["copilot_hold_short_3p505s"] = {
+            "origin": "before_F23_keyup_includes_modifier_release_and_poll",
             "wav": speech_wav.name,
             "duration_s": _wav_duration_s(speech_wav),
             "runs": hold_runs,

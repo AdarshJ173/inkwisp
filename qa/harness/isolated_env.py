@@ -580,13 +580,17 @@ class IsolatedDesktopSession:
             sess.NotifyKeyboardKeycode(dbus.UInt32(EVDEV_KEY_F23), True)
 
     def inject_asus_copilot_release(self, step_delay_s: float = 0.008) -> float:
-        """Release ASUS Copilot key sequence (193,42,125) and return monotonic timestamp
-        captured immediately after the final key release."""
+        """Time from dispatch of the first release, not after the three sleeps.
+
+        The shortcut can trigger on F23 up. Including modifier release and
+        compositor IPC makes this an upper bound on the whole release path.
+        """
         sess = self._ensure_remote_desktop_session()
+        release = time.perf_counter()
         for code in reversed(ASUS_COPILOT_EVDEV):
             sess.NotifyKeyboardKeycode(dbus.UInt32(code), False)
             time.sleep(step_delay_s)
-        return time.perf_counter()
+        return release
 
     def inject_asus_copilot_hold(
         self, hold_s: float = 0.6, repeat_count: int = 3
