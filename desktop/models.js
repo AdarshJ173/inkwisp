@@ -21,6 +21,7 @@ function meter(name, value, color) {
 function gauges(rating, open) {
     const pair = box(false, 18, meter('Accuracy', rating.accuracy.score, 'accuracy'),
         meter('Speed', rating.speed, 'speed'));
+    pair.homogeneous = true;
     const action = style(new Gtk.Button({child: pair, valign: center,
         tooltip_text: 'Scores out of 100. Click for timings, languages and benchmark coverage.'}), 'flat', 'gauge-pair');
     action.connect('clicked', open);
@@ -33,23 +34,26 @@ function gauges(rating, open) {
 function scoreDetails(parent, pack, rating) {
     const d = new Adw.Dialog({title: 'Benchmark details', content_width: 528, content_height: 665});
     const {accuracy, sample, reason, unavailable, hardware} = rating;
+    const value = text => style(new Gtk.Label({label: text, xalign: 1}), 'heading', 'digits');
     const byLang = group('Accuracy by language');
     for (const {code, metric, sets, points} of accuracy.rows) {
         byLang.add(row(language(code), points == null ? 'No published tests' :
             sets + (sets === 1 ? ' dataset' : ' datasets') + '  ·  ' + (100 - points).toFixed(1) + '% ' + metric.toUpperCase(),
-        label(points == null ? 'N/A' : points.toFixed(1), 'heading', 'digits')));
+        value(points == null ? 'N/A' : points.toFixed(1))));
     }
+    const specs = [hardware.threads + ' logical processors'];
+    if (rating.vramMiB) specs.push((rating.vramMiB / 1024).toFixed(1) + ' GiB dedicated GPU memory');
     const speed = group('Speed on this computer',
-        row(hardware.title, hardware.threads + ' logical processors', null, 'computer'),
+        row(hardware.title, specs.join('  ·  '), null, 'computer'),
         row(unavailable ? 'Requires a compatible GPU' : rating.matched ? 'Matching hardware' : 'Reference estimate',
-            [reason, sample?.provider].filter(Boolean).join('  ·  '), label((rating.speed ?? 'N/A') + ' / 100', 'heading')));
+            [reason, sample?.provider].filter(Boolean).join('  ·  '), value((rating.speed ?? 'N/A') + ' / 100')));
     if (sample) {
         speed.add(row('Short speech', 'Median and slow end (95th percentile)',
-            label(Math.round(sample.short_ms) + ' / ' + Math.round(sample.short_p95_ms) + ' ms', 'heading')));
+            value(Math.round(sample.short_ms) + ' / ' + Math.round(sample.short_p95_ms) + ' ms')));
         speed.add(row('Model load', 'Separate from warm recognition',
-            label(Math.round(sample.load_ms) + ' ms', 'heading')));
+            value(Math.round(sample.load_ms) + ' ms')));
         speed.add(row('Peak worker memory', 'Resident RAM, not GPU memory',
-            label(Math.round(sample.engine_rss_mib) + ' MiB', 'heading')));
+            value(Math.round(sample.engine_rss_mib) + ' MiB')));
     }
     const caption = rating.matched ? 'Benchmarked on matching hardware, not live.' :
         'Closest available profile, not a measurement of this exact configuration.';
@@ -89,11 +93,13 @@ export function configure(ctx, pack) {
     function preview() {
         const rating = estimate(pack, e, snapshot(), {
             device: device.valueOfSelection(), beam: tiny ? quality.valueOfSelection() : null,
+            language: lang.valueOfSelection(), mode: tiny ? 'clean' : quality.valueOfSelection(),
         });
         while (scores.get_first_child()) scores.remove(scores.get_first_child());
         scores.append(gauges(rating, () => scoreDetails(dialog, pack, rating)));
         scores.append(hint([rating.device, timing(rating), 'Short, warm dictation'].join('  ·  ')));
     }
+    lang.connect('notify::selected', preview);
     device.connect('notify::selected', preview);
     quality.connect('notify::selected', preview);
     preview();
@@ -124,10 +130,11 @@ export function configure(ctx, pack) {
     dialog.present(ctx.win);
 }
 
-function timing(rating) {
+function timing(rating, brief = false) {
     if (rating.ms == null) return 'Not timed';
     const time = Math.round(rating.ms) + ' ms';
-    return rating.matched ? time + ' median' : '≈ ' + time + ' ref.';
+    if (brief) return (rating.matched ? '' : '≈') + time;
+    return rating.matched ? time + ' median' : '≈' + time + ' estimate';
 }
 
 function packRow(ctx, pack) {
@@ -135,7 +142,7 @@ function packRow(ctx, pack) {
     const rating = estimate(pack, ctx.data.engine);
     const size = mib(installed ? pack.size_bytes : pack.download_bytes);
     const subtitle = [pack.backend === 'tinyasr' ? 'Telegram TinyASR' : pack.backend === 'native' ? 'GGUF' : 'ONNX',
-        size, rating.device.replace(' Laptop', ''), timing(rating)].join(' · ');
+        size, rating.device.replace(' Laptop', ''), timing(rating, true)].join(' · ');
     const action = installed ? button(pack.active ? 'Configure' : 'Use…', () => configure(ctx, pack))
         : button('Download', () => get());
     const name = label(packName(pack), 'model-name');
@@ -151,10 +158,13 @@ function packRow(ctx, pack) {
     const line = new Gtk.ListBoxRow({activatable: false, selectable: false, child: contents});
     const slot = box(false, 0, action);
     slot.width_request = 122;
+    slot.hexpand = false;
     action.hexpand = true;
     header.append(slot);
     line.adapt = small => {
         if (score.get_parent()) score.get_parent().remove(score);
+        // Wide rows share fixed measure and action columns even when names wrap.
+        score.hexpand = small;
         if (small) contents.append(score);
         else header.insert_child_after(score, text);
     };
@@ -220,7 +230,7 @@ export function models(ctx) {
     search.connect('search-changed', filter);
     filter();
     const heading = intro('Model library', snapshot().machine.title);
-    const info = hint('Scores out of 100. Click for language results and timings. “≈” means an estimate.');
+    const info = hint('Scores out of 100  ·  Median for short, warm clips  ·  ≈ Estimate  ·  Click scores for details');
     const scroll = page(heading, box(true, 9, search, info), installed, available, empty,
         hint('TinyASR packs share a Silero speech detector. Sizes show what is still needed. Downloads come from Hugging Face and are verified before use.'));
     scroll.adapt = small => rows.forEach(({line}) => line.adapt(small));

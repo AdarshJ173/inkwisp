@@ -27,6 +27,22 @@ for (const pack of packs) {
 }
 const sparse = recognition({backend: 'tinyasr', languages: ['si', 'hi', 'hi-Deva']}, ratings.accuracy);
 expect(sparse.covered === 1 && sparse.rows.length === 2, 'do not invent or double-count script scores');
+const q4 = packs.find(p => p.id === 'native-q4_k_m');
+const ref = ratings.reference;
+const local = {...ratings, machine: {cpu: ref.cpu, threads: ref.logical_cpus, gib: ref.ram_gib,
+    graphics: [{name: 'RTX 4050 Laptop', nvidia: true, exact: true, kind: 'dgpu'}],
+    native: {devices: ['cuda', 'vulkan:dgpu'].map((device, i) =>
+        ({device, description: ref.reference_gpu, memory_total_mb: i ? ref.reference_vram_mib : 5822}))}}};
+const active = {backend: 'native', device: 'cuda', language: 'en', mode: 'clean'};
+const cuda = estimate(q4, active, local);
+expect(cuda.speed === 84 && cuda.matched && cuda.vramMiB === 6141, 'CUDA, no double-counted VRAM');
+expect(estimate(q4, active, local, {device: 'auto'}).profile === 'q4-dgpu', 'native auto order');
+expect(!estimate(q4, active, local, {language: 'de'}).matched, 'English clips do not time German');
+expect(!estimate(q4, active, local, {mode: 'verbatim'}).matched, 'clean clips do not time verbatim');
+expect(!estimate(q4, active, {...local, machine: {...local.machine, gib: 8}}).matched, 'different RAM');
+expect(!estimate(q4, active, {...local, machine: {...local.machine, native: {
+    devices: [{device: 'cuda', description: ref.reference_gpu, memory_total_mb: 2048}],
+}}}).matched, 'different VRAM');
 expect(speedIndex(100) === 50 && speedIndex(0) === null && speedIndex(25) > speedIndex(50), 'fixed scale');
 print(ratings.machine.title);
 print(packs.length, 'packs checked');

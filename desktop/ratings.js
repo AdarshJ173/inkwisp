@@ -82,10 +82,15 @@ export function estimate(pack, e, catalog = snapshot(), override = {}) {
     const pref = e.backend === pack.backend && pack.devices.includes(e.device) ? e.device : pack.devices[0];
     const dev = override.device ?? pref;
     const beam = override.beam ?? e.tiny_beam ?? 4;
+    const language = override.language ?? (pack.languages.includes(e.language) || e.language === 'auto'
+        ? e.language : pack.languages[0]);
+    const mode = override.mode ?? (pack.backend === 'tinyasr' ? 'clean' : e.mode);
     const dgpu = hw.graphics.find(g => g.kind === 'dgpu');
     const igpu = hw.graphics.find(g => g.kind === 'igpu');
     const cuda = hw.graphics.find(g => g.nvidia);
-    const cpuMatch = hw.cpu === reference.cpu && hw.threads === reference.logical_cpus;
+    const cpuMatch = hw.cpu === reference.cpu && hw.threads === reference.logical_cpus &&
+        Number(hw.gib.toFixed(1)) === reference.ram_gib;
+    const devices = hw.native?.devices ?? [];
     let gpu, profile, reason = '';
     if (pack.backend === 'tinyasr') {
         const nearest = beam <= 2 ? 1 : beam <= 5 ? 4 : 6;
@@ -96,9 +101,9 @@ export function estimate(pack, e, catalog = snapshot(), override = {}) {
         if (dev !== 'cpu')
             gpu = dev === 'cuda' ? cuda : dev === 'vulkan:igpu' ? igpu :
                 dev === 'vulkan:dgpu' ? dgpu : (dgpu ?? igpu);
-        const supported = hw.native?.devices?.map(d => d.device);
+        const supported = devices.map(d => d.device);
         let accelerator = dev;
-        if (dev === 'auto' && supported) {
+        if (dev === 'auto' && supported.length) {
             accelerator = ['vulkan:dgpu', 'cuda', 'vulkan:igpu', 'cpu'].find(d => supported.includes(d)) ?? 'cpu';
             gpu = {'vulkan:dgpu': dgpu, 'vulkan:igpu': igpu, cuda}[accelerator];
         }
@@ -112,15 +117,22 @@ export function estimate(pack, e, catalog = snapshot(), override = {}) {
         profile = dev === 'hybrid' ? 'onnx-hybrid' : dev === 'cuda' ? 'onnx-fp16' : 'onnx-int8';
         if (pack.quantization === 'fp32') reason = 'Closest timed ONNX format, not FP32';
     }
+    if (!reason && (language !== 'en' || mode !== 'clean')) reason = 'English, clean mode';
     const sample = reference.profiles[profile];
+    // Vulkan and CUDA sometimes report different usable totals for the same
+    // board. Never sum them, or count shared system RAM as dedicated VRAM.
+    const vramMiB = gpu?.nvidia && gpu.exact ? Math.max(0, ...devices
+        .filter(d => d.description === reference.reference_gpu)
+        .map(d => d.memory_total_mb)) : 0;
+    const memoryMatch = !vramMiB || vramMiB >= reference.reference_vram_mib * 0.9;
     const needsGPU = ['cuda', 'hybrid', 'vulkan:dgpu', 'vulkan:igpu', 'vulkan'].includes(dev);
     const unavailable = needsGPU && !gpu;
-    const exact = !unavailable && cpuMatch && (!gpu || gpu.exact) &&
+    const exact = !unavailable && cpuMatch && memoryMatch && (!gpu || gpu.exact) &&
         !reason && (!e.threads || pack.backend === 'tinyasr' || (pack.backend === 'onnx' && e.threads === 6));
     const device = unavailable ? 'GPU required' : gpu?.name ?? 'CPU';
     return {
         accuracy: recognition(pack, accuracy), device, profile, reason, sample, unavailable,
         matched: exact && !!sample, ms: sample?.short_ms ?? null, speed: speedIndex(sample?.short_ms),
-        hardware: hw,
+        hardware: hw, vramMiB,
     };
 }
