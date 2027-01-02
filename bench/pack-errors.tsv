@@ -1,0 +1,90 @@
+# https://dkaraush.github.io/tinyasr/benchmark.html
+# Snapshot 2027-01-02. Each entry is a published dataset error in hundredths of a percent, in page order.
+# Model, language, metric selected by the benchmark, then each observed error. No imputed datasets.
+cohere_nano	ar	wer	451	675	4090	1038	3875
+cohere_nano	de	wer	400	439	464	918
+cohere_nano	el	wer	714	1145
+cohere_nano	en	wer	442	658	1473	869	323	834
+cohere_nano	es	wer	302	395	368	291	728
+cohere_nano	fr	wer	471	815	492	812
+cohere_nano	it	wer	202	348	877	1426
+cohere_nano	ja	cer	429	1372	646	1367
+cohere_nano	ko	cer	470	721	506
+cohere_nano	nl	wer	506	315	257	636	1092
+cohere_nano	pl	wer	553	640	471	681
+cohere_nano	pt	wer	327	519	551	469
+cohere_nano	vi	wer	717	1040	1056	772	590
+cohere_nano	zh	cer	929	1210	622	1117	1397
+tinyasr	af	wer	1880	1449	1264
+tinyasr	am	wer	1779	2677
+tinyasr	ar	wer	503	624	3156	913	2799
+tinyasr	as	wer	1953	1650	1681	2074
+tinyasr	az	wer	1056	1071
+tinyasr	ba	wer	626
+tinyasr	be	wer	1058	573
+tinyasr	bg	wer	924	967
+tinyasr	bn	wer	1445	986	1036	1596
+tinyasr	bs	wer	821
+tinyasr	ckb	wer	2783	2672	1623
+tinyasr	cs	wer	750	535	991
+tinyasr	da	wer	1680	1092	1168	2567
+tinyasr	de	wer	767	941	775	1280
+tinyasr	el	wer	1061	916
+tinyasr	en	wer	777	1348	2770	1651	830	949
+tinyasr	es	wer	574	895	892	661	922
+tinyasr	et	wer	965	1586	1624
+tinyasr	fa	wer	548	1168	1324
+tinyasr	fi	wer	906	929	1179
+tinyasr	fr	wer	882	1355	880	1019
+tinyasr	gu	wer	1756	2142
+tinyasr	he	wer	2033	1687	1088	1252	590
+tinyasr	hi	wer	1037	1083	3097	1140
+tinyasr	hr	wer	867	1049
+tinyasr	hu	wer	1356	1138	1145
+tinyasr	hy	wer	1351	1369
+tinyasr	id	wer	589	628
+tinyasr	is	wer	1076	1355	1108
+tinyasr	it	wer	488	749	1825	1719
+tinyasr	ja	cer	771	1513	745	1236
+tinyasr	ka	wer	1323	855
+tinyasr	kk	wer	787	1971	1929
+tinyasr	km	cer	863
+tinyasr	kmr	wer	3481	1147
+tinyasr	kn	wer	1901
+tinyasr	ko	cer	551	506	568
+tinyasr	ky	wer	1038	1257	1391
+tinyasr	lo	cer	1500	562	652
+tinyasr	lt	wer	1208	760	1957
+tinyasr	lv	wer	682	616
+tinyasr	mk	wer	604	509
+tinyasr	ml	wer	1871	3356
+tinyasr	mn	wer	1189
+tinyasr	mr	wer	1816	1813
+tinyasr	ms	wer	849	491
+tinyasr	my	cer	677	177
+tinyasr	nb	wer	951	2036	1605	2677
+tinyasr	nl	wer	1135	715	590	985	1943
+tinyasr	or	wer	1967	2436	2547	3213
+tinyasr	pa	wer	1656	1696	1748	1528
+tinyasr	pl	wer	698	602	527	821
+tinyasr	pt	wer	653	908	915	1054
+tinyasr	ro	wer	1092	969	1243
+tinyasr	ru	wer	511	758	616	1669	1248
+tinyasr	sk	wer	561	598
+tinyasr	sl	wer	1029	649	1998
+tinyasr	sq	wer	1275
+tinyasr	sr	wer	642	532
+tinyasr	sv	wer	1452	1244	953
+tinyasr	ta	wer	2500	2861
+tinyasr	te	wer	2122	3626
+tinyasr	tg	wer	1181	714
+tinyasr	th	cer	867	471	399	1653
+tinyasr	tk	wer	1490
+tinyasr	tr	wer	755	788
+tinyasr	tt	wer	645
+tinyasr	uk	wer	655	857	916
+tinyasr	ur	wer	1310	1332
+tinyasr	uz	wer	1005	660	763
+tinyasr	vi	wer	678	619	698	592	507
+tinyasr	yue	cer	1106	680
+tinyasr	zh	cer	997	1311	557	1212	1375

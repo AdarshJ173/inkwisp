@@ -1,0 +1,1 @@
+Package { name: "ratings", entry: "ratings.main" }
