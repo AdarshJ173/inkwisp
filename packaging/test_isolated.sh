@@ -83,7 +83,7 @@ else
   [[ "$MODE" != "real" ]] || fail "--real requested, but Cargo.toml / engine/ / dock/ are not all present yet."
   TEST_REPO="${TMP_ROOT}/repo"
   mkdir -p "$TEST_REPO"
-  cp -a "${REPO_ROOT}/install.sh" "${REPO_ROOT}/uninstall.sh" "${REPO_ROOT}/packaging" "$TEST_REPO/"
+  cp -a "${REPO_ROOT}/install.sh" "${REPO_ROOT}/uninstall.sh" "${REPO_ROOT}/packaging" "${REPO_ROOT}/desktop" "$TEST_REPO/"
 
   # Stub compiled inkwisp binary (passed via INKWISP_BINARY).
   mkdir -p "${TEST_REPO}/stub-bin"
@@ -244,6 +244,8 @@ assert_invalid_opts --backend onnx --device vulkan
 assert_invalid_opts --backend onnx --variant q8_0
 assert_invalid_opts --backend native --variant fp32
 assert_invalid_opts --backend native --device hybrid
+assert_invalid_opts --backend tinyasr --device cuda
+assert_invalid_opts --backend tinyasr --variant fp16
 assert_invalid_opts --cuda --device cpu
 pass "Unambiguous backend/device/variant validation rejects mismatched combinations"
 
@@ -284,6 +286,8 @@ assert_file "${XDG_DATA_HOME}/inkwisp/install-manifest.env"
 assert_file "${XDG_CONFIG_HOME}/systemd/user/inkwisp.service"
 assert_absent "${XDG_CONFIG_HOME}/autostart/inkwisp.desktop"
 assert_file "${XDG_DATA_HOME}/applications/app.inkwisp.Inkwisp.desktop"
+assert_file "${XDG_DATA_HOME}/inkwisp/desktop/main.js"
+grep -Fqx "Exec=\"${PREFIX}/bin/inkwisp\" window" "${XDG_DATA_HOME}/applications/app.inkwisp.Inkwisp.desktop" || fail "Launcher must open the standalone window"
 assert_file "${XDG_DATA_HOME}/icons/hicolor/scalable/apps/inkwisp.svg"
 assert_file "${XDG_DATA_HOME}/icons/hicolor/symbolic/apps/inkwisp-symbolic.svg"
 assert_file "${XDG_CONFIG_HOME}/fish/completions/inkwisp.fish"
@@ -357,13 +361,14 @@ PY
   for req_js in extension.js prefs.js copilot.js copilot-state.js focus.js bridge.js protocol.js renderer.js state.js; do
     assert_file "${EXT_DEST}/${req_js}"
   done
-  for key in copilot-key-enabled toggle-shortcut idle-visibility motion-mode monitor-mode delivery-mode socket-path; do
+  for key in copilot-key-enabled toggle-shortcut idle-visibility indicator-detail motion-mode monitor-mode delivery-mode socket-path; do
     gsettings --schemadir "${EXT_DEST}/schemas" get "$INKWISP_EXT_SCHEMA_ID" "$key" >/dev/null \
       || fail "Compiled schema missing key: $key"
   done
   copilot_enabled="$(gsettings --schemadir "${EXT_DEST}/schemas" get "$INKWISP_EXT_SCHEMA_ID" copilot-key-enabled)"
   [[ "$copilot_enabled" == "true" ]] || fail "Expected copilot-key-enabled=true, got: $copilot_enabled"
-  pass "All 9 GNOME extension modules (including Copilot/focus/prefs) and 7 schema keys validated"
+  assert_file "${EXT_DEST}/bindings.js"
+  pass "GNOME extension modules and eight schema keys validated"
 fi
 fi
 
@@ -404,6 +409,7 @@ if [[ "$IS_REAL" == "0" || -x "${REPO_ROOT}/native/build.sh" || -n "${INKWISP_NA
   fi
   "${NAT_ENV[@]}" "${TEST_REPO}/install.sh" "${NAT_FLAGS[@]}"
   assert_exec "${NAT_PREFIX}/bin/inkwisp"
+  assert_file "${NAT_HOME}/.local/share/inkwisp/desktop/models.js"
   assert_exec "${NAT_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine"
   assert_exec "${NAT_PREFIX}/bin/inkwisp-native-engine"
   assert_absent "${NAT_HOME}/.local/share/inkwisp/venv"
@@ -480,6 +486,7 @@ EOF
   printf 'gguf-sentinel\n' >"${NAT_HOME}/.cache/inkwisp/models/cohere-transcribe-2.0-nano-gguf/sentinel.gguf"
   "${NAT_ENV[@]}" "${TEST_REPO}/uninstall.sh" --no-live
   assert_absent "${NAT_PREFIX}/bin/inkwisp-native-engine"
+  assert_absent "${NAT_HOME}/.local/share/inkwisp/desktop"
   assert_absent "${NAT_HOME}/.local/share/inkwisp/bin/inkwisp-native-engine"
   assert_absent "${NAT_HOME}/.cache/inkwisp/native-build"
   assert_file "${NAT_HOME}/.config/inkwisp/config.toml"
@@ -488,6 +495,13 @@ EOF
   assert_absent "${NAT_HOME}/.cache/inkwisp"
   assert_absent "${NAT_HOME}/.config/inkwisp"
   pass "Native uninstall removes binary + build cache while preserving/purging GGUF models cleanly"
+  "${NAT_ENV[@]}" "${TEST_REPO}/install.sh" --prefix "$NAT_PREFIX" --backend tinyasr --no-gnome-extension --skip-model-download --no-enable
+  assert_config_engine "${NAT_HOME}/.config/inkwisp/config.toml" "tinyasr" "cpu" "int4"
+  assert_file "${NAT_HOME}/.local/share/inkwisp/desktop/main.js"
+  assert_absent "${NAT_HOME}/.local/share/inkwisp/venv"
+  assert_absent "${NAT_HOME}/.local/share/gnome-shell/extensions/${INKWISP_EXT_UUID}"
+  "${NAT_ENV[@]}" "${TEST_REPO}/uninstall.sh" --no-live --purge
+  pass "Standalone TinyASR install needs no venv, native engine or GNOME Shell"
 fi
 
 if [[ "$NATIVE_ONLY" == "1" ]]; then

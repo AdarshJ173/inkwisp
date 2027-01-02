@@ -39,9 +39,10 @@ Per-user non-root install and update for Inkwisp.
 
 Options:
   --prefix <dir>          Install prefix for binaries (default: $INKWISP_PREFIX or ~/.local)
-  --backend <name>        ASR backend: onnx (default) or native (no Python venv needed)
+  --backend <name>        ASR backend: onnx (default), native or tinyasr (small CPU packs)
   --device <spec>         Execution device:
                             onnx:   cpu (default), cuda, hybrid
+                            tinyasr: cpu (INT4, no Python venv)
                             native: vulkan (default), vulkan:dgpu, vulkan:igpu,
                                     vulkan:amd|nvidia|intel, cuda, cpu, auto
   --variant <name>        Speech model quantization:
@@ -72,7 +73,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --backend)
-      [[ $# -ge 2 ]] || { echo "ERROR: --backend requires onnx or native" >&2; exit 2; }
+      [[ $# -ge 2 ]] || { echo "ERROR: --backend requires onnx, native or tinyasr" >&2; exit 2; }
       BACKEND="${2,,}"
       shift 2
       ;;
@@ -141,6 +142,14 @@ validate_backend_options() {
   fi
 
   case "$BACKEND" in
+    tinyasr)
+      DEVICE="${DEVICE:-cpu}"
+      VARIANT="${VARIANT:-int4}"
+      if [[ "$DEVICE" != cpu || "$VARIANT" != int4 ]]; then
+        echo "ERROR: TinyASR requires --device cpu --variant int4." >&2
+        exit 2
+      fi
+      ;;
     onnx)
       if [[ -z "$DEVICE" ]]; then
         DEVICE="cpu"
@@ -198,7 +207,7 @@ validate_backend_options() {
       esac
       ;;
     *)
-      echo "ERROR: Unsupported --backend '${BACKEND}' (expected onnx or native)." >&2
+      echo "ERROR: Unsupported --backend '${BACKEND}' (expected onnx, native or tinyasr)." >&2
       exit 2
       ;;
   esac
@@ -459,7 +468,9 @@ install_native_engine() {
 }
 
 install_engine() {
-  if [[ "$BACKEND" == "native" ]]; then
+  if [[ "$BACKEND" == "tinyasr" ]]; then
+    log "TinyASR CPU worker is included in the Rust executable."
+  elif [[ "$BACKEND" == "native" ]]; then
     install_native_engine
   else
     install_engine_venv
@@ -469,6 +480,11 @@ install_engine() {
 provision_models() {
   if [[ "$SKIP_MODEL_DOWNLOAD" == "1" ]]; then
     log "Skipping speech model download (--skip-model-download)."
+    return 0
+  fi
+
+  if [[ "$BACKEND" == "tinyasr" ]]; then
+    run_cmd env INKWISP_MODELS_DIR="$MODELS_DIR" "${BIN_DIR}/inkwisp" models download tinyasr-en-ru-uk
     return 0
   fi
 
@@ -599,6 +615,8 @@ updates = {
     "device": json.dumps(device),
     "quantization": json.dumps(quant),
 }
+if backend == "tinyasr":
+    updates.update(language='"en"', mode='"clean"')
 if custom_cmd:
     updates["command"] = json.dumps(custom_cmd)
 if custom_models:
@@ -657,6 +675,36 @@ PY
 }
 
 install_icons_and_desktop() {
+  local ui_dir="${DATA_DIR}/desktop"
+  if [[ "$DRY_RUN" == "0" ]]; then
+    if ! command -v gjs >/dev/null 2>&1 || ! gjs -c 'imports.gi.versions.Gtk = "4.0"; const {Adw,Gtk} = imports.gi; if (Adw.get_major_version() < 1 || (Adw.get_major_version() === 1 && Adw.get_minor_version() < 5) || Gtk.get_minor_version() < 10) throw Error("outdated GTK or Adwaita")' >/dev/null 2>&1; then
+      echo 'WARN: To open the window install GJS, GTK 4.10+ and libadwaita 1.5+. CLI dictation still works.' >&2
+    fi
+    mkdir -p "$ui_dir"
+    local component
+    for component in "${SCRIPT_DIR}/desktop/"*.{js,css,tsv,json}; do
+      [[ -f "$component" ]] || continue
+      install -m 0644 "$component" "$ui_dir/$(basename "$component").tmp.$$"
+      mv -f "$ui_dir/$(basename "$component").tmp.$$" "$ui_dir/$(basename "$component")"
+    done
+    # Do the worker/device inventory once on install. Keep no serials, paths,
+    # free memory or other dynamic information, and never wake the GPU from UI.
+    if [[ -x "$NATIVE_BIN" ]]; then
+      local probe="$ui_dir/accelerators.json.tmp.$$"
+      if "$NATIVE_BIN" info --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    print(json.dumps({"devices": [{key: dev[key] for key in ("device", "description", "memory_total_mb")}
+                                 for dev in data["devices"]]}))
+except (ValueError, KeyError, TypeError):
+    sys.exit(1)' > "$probe"; then
+        mv -f "$probe" "$ui_dir/accelerators.json"
+      else
+        rm -f "$probe"
+      fi
+    fi
+  fi
   local svg_main="${SCRIPT_DIR}/assets/icons/hicolor/scalable/apps/inkwisp.svg"
   local svg_sym="${SCRIPT_DIR}/assets/icons/hicolor/symbolic/apps/inkwisp-symbolic.svg"
   local icons_installed=0
@@ -695,7 +743,7 @@ install_icons_and_desktop() {
     if [[ "$icons_installed" == "1" ]] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
       gtk-update-icon-cache -f -t "$ICONS_DIR" >/dev/null 2>&1 || true
     fi
-    log "Installed on-demand settings launcher: ${desktop_dst}"
+    log "Installed standalone desktop window: ${desktop_dst}"
   fi
 }
 
@@ -858,7 +906,9 @@ print_path_hint() {
 }
 
 # Preflight checks (read-only).
-if [[ "$BACKEND" == "native" ]]; then
+if [[ "$BACKEND" == "tinyasr" ]]; then
+  check_disk_space "$CACHE_DIR" 65536
+elif [[ "$BACKEND" == "native" ]]; then
   check_disk_space "$CACHE_DIR" 1048576
 elif [[ "$USE_CUDA" == "1" ]]; then
   check_disk_space "$CACHE_DIR" 2621440
