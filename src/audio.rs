@@ -230,13 +230,6 @@ fn run_pipewire_capture_loop(
             let channels = data.format.channels().max(1) as usize;
 
             let samples_16k = match data.format.format() {
-                AudioFormat::S16LE => {
-                    let mut raw_i16 = Vec::with_capacity(bytes.len() / 2);
-                    for pair in bytes.chunks_exact(2) {
-                        raw_i16.push(i16::from_le_bytes([pair[0], pair[1]]));
-                    }
-                    resample_i16_to_16k_mono_i16(&raw_i16, channels, rate)
-                }
                 AudioFormat::F32LE => {
                     let mut raw_f32 = Vec::with_capacity(bytes.len() / 4);
                     for quad in bytes.chunks_exact(4) {
@@ -250,7 +243,11 @@ fn run_pipewire_capture_loop(
                     for pair in bytes.chunks_exact(2) {
                         raw_i16.push(i16::from_le_bytes([pair[0], pair[1]]));
                     }
-                    resample_i16_to_16k_mono_i16(&raw_i16, channels, rate)
+                    if channels == 1 && rate == TARGET_SAMPLE_RATE {
+                        raw_i16
+                    } else {
+                        resample_i16_to_16k_mono_i16(&raw_i16, channels, rate)
+                    }
                 }
             };
 

@@ -963,7 +963,7 @@ impl DaemonRuntime {
                             })
                             .await;
                         } else {
-                            let _ = analyzer.push_and_analyze(&frame);
+                            analyzer.push_samples(&frame);
                         }
 
                         // Pause-aware incremental chunking overlapped with ASR!

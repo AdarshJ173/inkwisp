@@ -10,6 +10,7 @@ use std::f32::consts::PI;
 use std::fs;
 use std::path::Path;
 use thiserror::Error;
+use zeroize::Zeroize;
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 const FFT_SIZE: usize = 256;
@@ -93,21 +94,18 @@ impl SpectrumAnalyzer {
         self.num_bins
     }
 
-    /// Feed new 16 kHz mono s16le samples and compute normalized spectrum telemetry.
-    pub fn push_and_analyze(&mut self, samples: &[i16]) -> AudioFrameTelemetry {
-        let mut sum_sq = 0.0f64;
-        for &s in samples {
-            let f = s as f32 / 32768.0;
-            sum_sq += (f as f64) * (f as f64);
-            self.ring[self.ring_pos] = f;
+    /// Keep just the rolling window between display ticks. No FFT or bin allocation.
+    pub fn push_samples(&mut self, samples: &[i16]) {
+        for &s in &samples[samples.len().saturating_sub(FFT_SIZE)..] {
+            self.ring[self.ring_pos] = s as f32 / 32768.0;
             self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
         }
+    }
 
-        let rms = if samples.is_empty() {
-            0.0
-        } else {
-            ((sum_sq / samples.len() as f64).sqrt() as f32).clamp(0.0, 1.0)
-        };
+    /// Feed new 16 kHz mono s16le samples and compute normalized spectrum telemetry.
+    pub fn push_and_analyze(&mut self, samples: &[i16]) -> AudioFrameTelemetry {
+        self.push_samples(samples);
+        let rms = frame_rms(samples, &mut false);
 
         // Copy ring in chronological order with Hann window applied.
         for i in 0..FFT_SIZE {
@@ -283,8 +281,15 @@ pub struct SpeechChunker {
     current_speech_ms: u64,
     any_nonzero: bool,
     hit_cap: bool,
-    // Small staging buffer to analyze exact 20 ms hops cleanly.
-    hop_buf: Vec<i16>,
+    // Only the incomplete 20 ms hop survives a push, never a whole WAV.
+    hop_buf: [i16; HOP_SAMPLES_20MS],
+    pending: usize,
+}
+
+impl Drop for SpeechChunker {
+    fn drop(&mut self) {
+        self.hop_buf.zeroize();
+    }
 }
 
 impl SpeechChunker {
@@ -301,7 +306,8 @@ impl SpeechChunker {
             current_speech_ms: 0,
             any_nonzero: false,
             hit_cap: false,
-            hop_buf: Vec::with_capacity(HOP_SAMPLES_20MS * 2),
+            hop_buf: [0; HOP_SAMPLES_20MS],
+            pending: 0,
         }
     }
 
@@ -326,18 +332,31 @@ impl SpeechChunker {
         if take < samples.len() {
             self.hit_cap = true;
         }
-        let slice = &samples[..take];
+        let mut slice = &samples[..take];
         self.total_samples += slice.len();
-        self.hop_buf.extend_from_slice(slice);
 
         let min_samples = (self.cfg.chunk_min_speech_s * TARGET_SAMPLE_RATE as f32) as usize;
         let target_samples = (self.cfg.chunk_target_s * TARGET_SAMPLE_RATE as f32) as usize;
         let max_samples = (self.cfg.chunk_max_s * TARGET_SAMPLE_RATE as f32) as usize;
 
-        while self.hop_buf.len() >= HOP_SAMPLES_20MS {
-            let frame: Vec<i16> = self.hop_buf.drain(..HOP_SAMPLES_20MS).collect();
-            let rms = frame_rms(&frame, &mut self.any_nonzero);
-            self.current.push_slice(&frame);
+        while !slice.is_empty() {
+            let frame = if self.pending == 0 && slice.len() >= HOP_SAMPLES_20MS {
+                let (frame, rest) = slice.split_at(HOP_SAMPLES_20MS);
+                slice = rest;
+                frame
+            } else {
+                let n = (HOP_SAMPLES_20MS - self.pending).min(slice.len());
+                self.hop_buf[self.pending..self.pending + n].copy_from_slice(&slice[..n]);
+                self.pending += n;
+                slice = &slice[n..];
+                if self.pending < HOP_SAMPLES_20MS {
+                    break;
+                }
+                self.pending = 0;
+                self.hop_buf.as_slice()
+            };
+            let rms = frame_rms(frame, &mut self.any_nonzero);
+            self.current.push_slice(frame);
 
             if rms >= self.cfg.speech_rms_threshold {
                 self.current_speech_ms += 20;
@@ -400,14 +419,11 @@ impl SpeechChunker {
     /// Flush the remaining tail buffer on recording stop.
     /// Returns `(optional_final_segment, overall_digital_silence)`.
     pub fn finish(&mut self) -> (Option<SensitivePcm16>, bool) {
-        if !self.hop_buf.is_empty() {
-            let mut dummy = false;
-            let _ = frame_rms(&self.hop_buf, &mut dummy);
-            if dummy {
-                self.any_nonzero = true;
-            }
-            self.current.push_slice(&self.hop_buf);
-            self.hop_buf.clear();
+        if self.pending != 0 {
+            let tail = &self.hop_buf[..self.pending];
+            self.any_nonzero |= tail.iter().any(|&s| s != 0);
+            self.current.push_slice(tail);
+            self.pending = 0;
         }
 
         let digital_silence = !self.any_nonzero;
@@ -633,7 +649,11 @@ pub fn decode_wav_bytes(bytes: &[u8]) -> Result<(SensitivePcm16, f64), DspError>
             for pair in data.chunks_exact(2) {
                 raw.push(i16::from_le_bytes([pair[0], pair[1]]));
             }
-            resample_i16_to_16k_mono_i16(&raw, ch, sr)
+            if ch == 1 && sr == TARGET_SAMPLE_RATE {
+                raw
+            } else {
+                resample_i16_to_16k_mono_i16(&raw, ch, sr)
+            }
         }
         (3, 32) => {
             let mut raw = Vec::with_capacity(data.len() / 4);
@@ -728,6 +748,46 @@ mod tests {
         let (tail, digital_silence) = chunker.finish();
         assert!(!digital_silence);
         assert!(tail.is_some());
+    }
+
+    #[test]
+    fn pcm_is_identical_across_wav_and_fragmented_capture_boundaries() {
+        let mut pcm = synth_sine(320.0, 0.25, 4.0);
+        pcm.extend([0; 6400]);
+        pcm.extend(synth_sine(300.0, 0.3, 6.0));
+        pcm.extend([123; 17]); // partial final hop
+        let run = |n| {
+            let mut chunker = SpeechChunker::new(AudioConfig {
+                chunk_min_speech_s: 2.0,
+                chunk_target_s: 3.0,
+                chunk_max_s: 5.0,
+                ..AudioConfig::default()
+            });
+            let mut out = vec![];
+            for frame in pcm.chunks(n) {
+                out.extend(chunker.push(frame));
+            }
+            let (tail, silent) = chunker.finish();
+            assert!(!silent);
+            out.extend(tail);
+            out.into_iter().map(|s| s.as_slice().to_vec()).collect::<Vec<_>>()
+        };
+        let expected = run(pcm.len());
+        assert_eq!(expected.concat(), pcm);
+        for n in [1, 137, 319, 320, 321, 1024, 8192] {
+            assert!(run(n) == expected, "different audio for frame size {n}");
+        }
+    }
+
+    #[test]
+    fn skipping_an_fft_tick_keeps_the_latest_window_intact() {
+        let samples = synth_sine(510.0, 0.4, 0.05);
+        let mut live = SpectrumAnalyzer::new(24, 0.011);
+        let mut batch = SpectrumAnalyzer::new(24, 0.011);
+        live.push_samples(&samples[..700]);
+        let a = live.push_and_analyze(&samples[700..]);
+        let b = batch.push_and_analyze(&samples);
+        assert_eq!(a.bins, b.bins);
     }
 
     #[test]
