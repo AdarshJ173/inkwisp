@@ -115,10 +115,15 @@ export function configure(ctx, pack) {
             ctx.change(async () => { await api.cli('models', 'remove', pack.id); }, 'Model removed.');
         }), 'destructive-action', 'flat');
     remove.visible = !pack.active;
-    const apply = button(pack.active ? 'Apply changes' : 'Use model', () => {
+    const apply = button(pack.active ? 'Apply changes' : 'Use model', async () => {
         dialog.close();
-        ctx.save({model: pack.id, language: lang.valueOfSelection(), device: device.valueOfSelection(),
+        const first = !ctx.data.configured;
+        const saved = await ctx.save({model: pack.id, language: lang.valueOfSelection(), device: device.valueOfSelection(),
             [tiny ? 'tiny_beam' : 'mode']: quality.valueOfSelection()}, 'Speech model updated.');
+        if (first && saved && !ctx.closed) {
+            ctx.visit(0);
+            if (!ctx.status) await ctx.tryAction(api.startService);
+        }
     }, 'suggested-action', 'pill');
     apply.sensitive = pack.worker;
     const actions = box(true, 8, apply, box(false, 6, verify, new Gtk.Box({hexpand: true}), remove));
@@ -188,7 +193,9 @@ function packRow(ctx, pack) {
                 progress.text = percent < 100 ? percent + '%' : 'Checking';
             });
         }, 'Downloaded and verified. Select the model to use it.');
-        if (!ok) {
+        if (ok && !ctx.data.configured && !ctx.closed) {
+            configure(ctx, ctx.data.packs.find(p => p.id === pack.id));
+        } else if (!ok) {
             action.visible = true;
             progress.visible = false;
         }
@@ -205,6 +212,7 @@ export function models(ctx) {
     const records = ctx.data.packs.slice().sort((a, b) =>
         Number(b.active) - Number(a.active) ||
         Number(b.worker) - Number(a.worker) ||
+        (!ctx.data.configured && (Number(b.id === 'tinyasr-en-ru-uk') - Number(a.id === 'tinyasr-en-ru-uk'))) ||
         Number(b.languages.includes(ctx.data.engine.language)) - Number(a.languages.includes(ctx.data.engine.language)) ||
         packName(a).localeCompare(packName(b)));
     const rows = records.map(pack => {
@@ -229,7 +237,9 @@ export function models(ctx) {
     }
     search.connect('search-changed', filter);
     filter();
-    const heading = intro('Model library', snapshot().machine.title);
+    const heading = intro(ctx.data.configured ? 'Model library' : 'Choose your first model', snapshot().machine.title);
+    if (!ctx.data.configured)
+        heading.append(hint('Choose a language pack, then select Use model. TinyASR runs on the CPU without a GPU or an account.'));
     const info = hint('Scores out of 100  ·  Median for short, warm clips  ·  ≈ Estimate  ·  Click scores for details');
     const scroll = page(heading, box(true, 9, search, info), installed, available, empty,
         hint('TinyASR packs share a Silero speech detector. Sizes show what is still needed. Downloads come from Hugging Face and are verified before use.'));

@@ -62,7 +62,8 @@ export class Dictation {
         if (ctx.busy || ctx.testing) return ctx.toast('Finish the current operation first.');
         this.action.sensitive = false;
         try {
-            if (!ctx.status) await api.startService();
+            if (!ctx.data.configured) ctx.visit(1);
+            else if (!ctx.status) await api.startService();
             else if (ctx.status.state === 'listening') await api.cli('stop');
             else if (ctx.active && !ctx.active.installed) ctx.visit(1);
             else await api.cli('start');
@@ -81,11 +82,11 @@ export class Dictation {
         const {status: s, data, dock, active, mics} = this.ctx;
         const listening = s?.state === 'listening';
         const transcribing = s?.state === 'transcribing';
-        const missing = active && !active.installed;
+        const missing = !data.configured || (active && !active.installed);
         const hardware = s?.dock_connected && dock?.get_boolean('copilot-key-enabled');
         const shortcut = dock?.get_strv('toggle-shortcut')[0];
         const binding = shortcut ? shortcut.replace(/</g, '').replace(/>/g, ' + ').replace(/v$/, 'V') : '';
-        const action = !s ? 'Start service' : listening ? 'Finish dictation' : missing ? 'Choose a model' : 'Start dictation';
+        const action = listening ? 'Finish dictation' : missing ? 'Choose a model' : !s ? 'Start service' : 'Start dictation';
         this.action.set_tooltip_text(action);
         this.action.update_property([Gtk.AccessibleProperty.LABEL], [action]);
         this.action.sensitive = !transcribing && !this.ctx.testing;
@@ -100,11 +101,11 @@ export class Dictation {
             this.hero.remove_css_class('listening');
             this.bins = null;
             this.wave.queue_draw();
-            this.title.label = !s ? 'Start the local service' : transcribing ? 'Transcribing…'
-                : missing ? 'Choose a speech model' : s.state === 'error' ? 'Could not dictate'
+            this.title.label = missing ? 'Choose a speech model' : !s ? 'Start the local service' : transcribing ? 'Transcribing…'
+                : s.state === 'error' ? 'Could not dictate'
                 : s.state === 'pasted' ? 'Pasted' : s.state === 'copied' ? 'Copied to clipboard'
                 : s.state === 'cancelled' ? 'Cancelled' : s.engine_ready ? 'Ready to dictate' : 'Model on standby';
-            this.subtitle.label = !s ? 'Click to start Inkwisp in the background.' : missing ? 'Click to open the model library.'
+            this.subtitle.label = missing ? 'Click to open the model library.' : !s ? 'Click to start Inkwisp in the background.'
                 : s.state === 'error' ? outcomes[s.last_session?.outcome] ?? 'Check your input and model.'
                 : transcribing ? 'Processing speech locally.' : hardware ? 'Hold Copilot to speak, or double-tap for hands-free.'
                 : 'Click the microphone to start. Click again to copy.';

@@ -24,13 +24,27 @@ export async function run(argv, input = null, register = null) {
 }
 
 export const cli = (...args) => run([binary, ...args]);
-export const readSettings = async () => JSON.parse(await cli('settings'));
+export async function readSettings() {
+    const data = JSON.parse(await cli('settings'));
+    if (!data.configured) {
+        // The legacy CLI default isn't a selected model in a clean package.
+        for (const pack of data.packs) pack.active = false;
+    }
+    return data;
+}
 export const status = async () => JSON.parse(await cli('status', '--json'));
 export const apply = async patch => JSON.parse(await run([binary, 'settings', '--apply'], JSON.stringify(patch)));
 export const compare = async (args, reference, register) => JSON.parse(
     await run([binary, 'compare', '--reference-stdin', ...args], reference, register));
 
 export async function startService() {
+    const image = GLib.getenv('INKWISP_APPIMAGE');
+    if (image) {
+        // Give the daemon its own mount so closing the window does not remove
+        // the binary used by the next TinyASR worker.
+        Gio.Subprocess.new([image, 'daemon'], F.STDOUT_SILENCE | F.STDERR_SILENCE);
+        return;
+    }
     try {
         await run(['systemctl', '--user', 'start', 'inkwisp.service']);
     } catch (error) {
@@ -65,9 +79,18 @@ export async function inputs() {
     } catch { return []; }
 }
 
+export function dockFile(relative) {
+    for (const root of [GLib.get_user_data_dir(), ...GLib.get_system_data_dirs()]) {
+        const path = GLib.build_filenamev([root, 'gnome-shell/extensions/inkwisp-dock@inkwisp.app', relative]);
+        if (GLib.file_test(path, GLib.FileTest.EXISTS)) return path;
+    }
+    return null;
+}
+
 export function dockSettings() {
-    const dir = GLib.build_filenamev([GLib.get_user_data_dir(),
-        'gnome-shell/extensions/inkwisp-dock@inkwisp.app/schemas']);
+    const compiled = dockFile('schemas/gschemas.compiled');
+    if (!compiled) return null;
+    const dir = GLib.path_get_dirname(compiled);
     try {
         const source = Gio.SettingsSchemaSource.new_from_directory(dir,
             Gio.SettingsSchemaSource.get_default(), false);

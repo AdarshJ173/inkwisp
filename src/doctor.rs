@@ -90,11 +90,13 @@ pub fn run_doctor(config: &Config, config_path: &Path, socket_override: Option<&
     }
 
     // 5. GNOME Shell extension presence (read-only)
-    let ext_dir = xdg
+    let local_ext = xdg
         .data_dir
         .parent()
         .unwrap_or(Path::new("."))
         .join("gnome-shell/extensions/inkwisp-dock@inkwisp.app");
+    let system_ext = Path::new("/usr/share/gnome-shell/extensions/inkwisp-dock@inkwisp.app");
+    let ext_dir = if local_ext.is_dir() { local_ext.as_path() } else { system_ext };
     if ext_dir.is_dir() {
         checks.push(DoctorCheck {
             name: "gnome_dock_extension".into(),

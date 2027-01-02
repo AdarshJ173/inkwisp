@@ -134,14 +134,19 @@ fn main() -> ExitCode {
     if matches!(cli.command, Commands::Window) {
         use std::os::unix::process::CommandExt;
         let mut launch = std::process::Command::new("gjs");
-        let entry = inkwisp::config::XdgPaths::resolve().data_dir.join("desktop/main.js");
+        let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("inkwisp"));
+        // Prefer assets shipped with this executable, including a mounted
+        // AppImage. Retain the XDG data path for split-prefix user installs.
+        let entry = bin.parent().and_then(|dir| dir.parent())
+            .map(|prefix| prefix.join("share/inkwisp/desktop/main.js"))
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| inkwisp::config::XdgPaths::resolve().data_dir.join("desktop/main.js"));
         if !entry.is_file() {
             eprintln!("Install the Inkwisp desktop components first (./install.sh)");
             return ExitCode::FAILURE;
         }
         if let Some(config) = cli.config { launch.env("INKWISP_CONFIG", config); }
         if let Some(socket) = cli.socket { launch.env("INKWISP_CONTROL_SOCK", socket); }
-        let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("inkwisp"));
         let err = launch.arg("-m").arg(entry).arg(bin).exec();
         eprintln!("Could not launch the Inkwisp desktop (requires GJS, GTK4 and libadwaita): {err}");
         return ExitCode::FAILURE;

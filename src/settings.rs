@@ -257,6 +257,7 @@ pub fn run(
         base.clone()
     };
     Ok(json!({
+        "configured": path.is_file(),
         "engine": cfg.engine, "audio": cfg.audio, "delivery": cfg.delivery, "words": cfg.words,
         "protected": crate::config::default_sensitive_classes(),
         "socket": cfg.resolve_socket_path(socket), "packs": models::inventory(&cfg)

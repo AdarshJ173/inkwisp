@@ -126,7 +126,7 @@ class Desktop {
             if (this.closed) return;
             this.overview = new Dictation(this);
             this.pages.set(0, this.overview.page);
-            this.visit(0);
+            this.visit(this.data.configured ? 0 : 1);
             this.monitor = new api.Monitor(this.data.socket, msg => this.event(msg));
             if (this.dock) this.onDockChange = this.dock.connect('changed', () => this.render());
             this.refresh();

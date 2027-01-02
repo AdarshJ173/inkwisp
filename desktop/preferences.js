@@ -1,16 +1,13 @@
 import Adw from 'gi://Adw?version=1';
 import Gio from 'gi://Gio';
-import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
 import * as api from './client.js';
 import {box, button, choice, confirm, group, hint, intro, label, language, linkRow, packName, page, row, tool} from './widgets.js';
 import {configure} from './models.js';
 
 export async function bindings() {
-    const path = GLib.build_filenamev([GLib.get_user_data_dir(),
-        'gnome-shell/extensions/inkwisp-dock@inkwisp.app/bindings.js']);
-    return GLib.file_test(path, GLib.FileTest.IS_REGULAR) ?
-        import(Gio.File.new_for_path(path).get_uri()) : null;
+    const path = api.dockFile('bindings.js');
+    return path ? import(Gio.File.new_for_path(path).get_uri()) : null;
 }
 
 function runtime(ctx) {
