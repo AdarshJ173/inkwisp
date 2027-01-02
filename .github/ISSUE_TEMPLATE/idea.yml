@@ -1,0 +1,17 @@
+name: Feature or compatibility request
+description: Explain a task that is currently hard to do.
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Include your Linux desktop or language if relevant. Use fictional examples.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: How would we know it works?
+      description: Suggest a small test or the result you would expect.
+    validations:
+      required: true

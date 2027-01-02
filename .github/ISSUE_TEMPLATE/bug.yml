@@ -1,0 +1,33 @@
+name: Bug or install problem
+description: Help reproduce a Linux, dictation or packaging problem.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: "Use invented words and remove personal paths. Never attach your voice or real transcripts. For a sensitive report, follow [SECURITY.md](https://github.com/AdarshJ173/inkwisp/blob/main/SECURITY.md)."
+  - type: input
+    id: version
+    attributes:
+      label: Inkwisp version and installation method
+      placeholder: "0.1.0, Flatpak"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, CPU architecture, desktop and session type
+      placeholder: "Fedora, x86-64, KDE Plasma, Wayland"
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Model, language and processor, if relevant
+      placeholder: "TinyASR, English, CPU"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Shortest way to reproduce
+      description: What did you do? What did you expect? What happened instead?
+    validations:
+      required: true
