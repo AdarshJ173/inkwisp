@@ -9,12 +9,14 @@ import {Dictation} from './overview.js';
 import {models} from './models.js';
 import {voiceCheck} from './check.js';
 import {dictionary} from './dictionary.js';
+import {bindings, preferences} from './preferences.js';
 
 const routes = [
     ['Dictation', 'audio-input-microphone'],
     ['Models', 'drive-harddisk', models],
     ['Voice check', 'audio-headphones', voiceCheck],
     ['Dictionary', 'insert-text', dictionary],
+    ['Preferences', 'preferences-system', preferences],
 ];
 
 class Desktop {
@@ -95,6 +97,7 @@ class Desktop {
                 this.tryAction(() => api.cli('cancel'));
         });
         routes.forEach((_, i) => this.accelerator('view' + i, '<Control>' + (i + 1), () => this.visit(i)));
+        this.accelerator('preferences', '<Control>comma', () => this.visit(4));
         this.win.present();
         this.load();
     }
@@ -107,7 +110,9 @@ class Desktop {
     }
     async load() {
         try {
-            [this.data, this.mics] = await Promise.all([api.readSettings(), api.inputs()]);
+            [this.data, this.mics, this.keys] = await Promise.all([
+                api.readSettings(), api.inputs(), this.dock ? bindings().catch(() => null) : null,
+            ]);
             if (this.closed) return;
             this.overview = new Dictation(this);
             this.pages.set(0, this.overview.page);

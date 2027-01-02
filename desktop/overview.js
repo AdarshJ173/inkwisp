@@ -112,7 +112,8 @@ export class Dictation {
         this.cancel.visible = listening || transcribing;
         const e = data.engine;
         this.model.title = e.backend === 'tinyasr' ? 'Telegram TinyASR' : active ? 'Cohere Transcribe 2 Nano' : 'Speech model';
-        this.model.subtitle = [language(e.language), e.quantization.toUpperCase(), s?.device_name || s?.device || e.device].join('  ·  ');
+        const device = s?.device_name || s?.device || e.device;
+        this.model.subtitle = [language(e.language), e.quantization.toUpperCase(), device === 'cpu' ? 'CPU' : device].join('  ·  ');
         this.input.subtitle = mics.find(m => m[0] === data.audio.input_device)?.[1] || data.audio.input_device || 'System default';
         this.keys.subtitle = s?.dock_connected ? [hardware && 'Copilot', binding].filter(Boolean).join('  ·  ') || 'No shortcut set'
             : 'Bind “inkwisp toggle” in your desktop settings';
