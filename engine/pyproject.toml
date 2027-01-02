@@ -5,6 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "inkwisp-engine"
 version = "0.1.0"
+license = "MIT"
 description = "Local offline ONNX ASR inference engine and persistent stdio worker for Inkwisp."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

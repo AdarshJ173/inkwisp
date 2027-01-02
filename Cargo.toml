@@ -2,7 +2,10 @@
 name = "inkwisp"
 version = "0.1.0"
 edition = "2021"
-description = "Ultra-low-latency private local voice dictation runtime for Linux"
+description = "Offline dictation for Linux with local speech models and a shared dictionary"
+license = "MIT"
+repository = "https://github.com/AdarshJ173/inkwisp"
+rust-version = "1.95"
 
 [lib]
 name = "inkwisp"
