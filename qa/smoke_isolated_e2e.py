@@ -602,7 +602,7 @@ def run_app_smoke(
         },
         "screenshots": {},
         "timing_methodology": {
-            "t0": "perf_counter immediately after final simulated evdev key release (193, 42, 125)",
+            "t0": "perf_counter immediately before simulated F23 key-up (193), including modifier releases (42, 125)",
             "paste_observation": "5 ms polling of GTK4 dummy target text buffer state file (not sub-ms profiler)",
             "clipboard_observation": "upper bound ('clipboard verified by') measured via wl-paste immediately after editor paste is observed (actual clipboard write precedes paste)",
         },
