@@ -102,6 +102,8 @@ impl Default for EngineConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioConfig {
+    /// Stable PipeWire node.name, or an empty string for the session default.
+    pub input_device: String,
     /// Target capture sample rate (16 kHz mono s16le for ASR).
     pub target_sample_rate: u32,
     /// Minimum accumulated speech seconds before considering a pause split.
@@ -129,6 +131,7 @@ pub struct AudioConfig {
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
+            input_device: String::new(),
             target_sample_rate: 16_000,
             chunk_min_speech_s: 12.0,
             chunk_target_s: 20.0,

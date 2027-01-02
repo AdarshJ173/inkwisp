@@ -32,6 +32,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Read desktop settings or apply an allowlisted JSON patch from stdin
+    Settings {
+        #[arg(long)]
+        apply: bool,
+    },
     #[command(hide = true)]
     TinyasrWorker(inkwisp::tiny::Worker),
     /// Manage local speech packs. Only download makes a network request.
@@ -139,6 +144,18 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
+        Commands::Settings { apply } => {
+            match inkwisp::settings::run(&config, &config_path, cli.socket.as_deref(), apply) {
+                Ok(snapshot) => {
+                    println!("{snapshot}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Commands::Models { command } => match inkwisp::models::run(command, &config) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

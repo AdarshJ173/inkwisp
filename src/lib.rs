@@ -11,6 +11,7 @@ pub mod privacy;
 pub mod protocol;
 pub mod screensaver;
 pub mod sd_notify;
+pub mod settings;
 pub mod state;
 pub mod tiny;
 pub mod vocabulary;

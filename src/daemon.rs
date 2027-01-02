@@ -856,7 +856,7 @@ impl DaemonRuntime {
         let cfg = self.config.read().await.clone();
         let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(256);
 
-        let capture_guard = match self.audio_backend.start_capture(pcm_tx) {
+        let capture_guard = match self.audio_backend.start_capture_from(pcm_tx, &cfg.audio.input_device) {
             Ok(g) => g,
             Err(e) => {
                 error!(error = %e, session_id, "failed to start audio capture");

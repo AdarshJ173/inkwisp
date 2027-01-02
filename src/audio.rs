@@ -65,6 +65,14 @@ pub trait AudioCaptureBackend: Send + Sync {
         &self,
         pcm_tx: mpsc::Sender<Vec<i16>>,
     ) -> Result<CaptureGuard, AudioError>;
+
+    fn start_capture_from(
+        &self,
+        pcm_tx: mpsc::Sender<Vec<i16>>,
+        _node: &str,
+    ) -> Result<CaptureGuard, AudioError> {
+        self.start_capture(pcm_tx)
+    }
 }
 
 /// Native `libpipewire-0.3` capture backend.
@@ -90,13 +98,22 @@ impl AudioCaptureBackend for PipeWireCaptureBackend {
         &self,
         pcm_tx: mpsc::Sender<Vec<i16>>,
     ) -> Result<CaptureGuard, AudioError> {
+        self.start_capture_from(pcm_tx, "")
+    }
+
+    fn start_capture_from(
+        &self,
+        pcm_tx: mpsc::Sender<Vec<i16>>,
+        node: &str,
+    ) -> Result<CaptureGuard, AudioError> {
+        let node = node.to_owned();
         let (pw_tx, pw_rx) = pw::channel::channel::<StopCapture>();
         let (startup_tx, startup_rx) = std_mpsc::sync_channel::<Result<(), String>>(1);
 
         let handle: JoinHandle<()> = thread::Builder::new()
             .name("inkwisp-pw-capture".to_string())
             .spawn(move || {
-                run_pipewire_capture_loop(pcm_tx, pw_rx, startup_tx);
+                run_pipewire_capture_loop(pcm_tx, pw_rx, startup_tx, node);
             })
             .map_err(|e| AudioError::Init(e.to_string()))?;
 
@@ -130,6 +147,7 @@ fn run_pipewire_capture_loop(
     pcm_tx: mpsc::Sender<Vec<i16>>,
     pw_rx: pw::channel::Receiver<StopCapture>,
     startup_tx: std_mpsc::SyncSender<Result<(), String>>,
+    node: String,
 ) {
     pw::init();
 
@@ -162,7 +180,7 @@ fn run_pipewire_capture_loop(
         }
     });
 
-    let props = pw::properties::properties! {
+    let mut props = pw::properties::properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => "Capture",
         *pw::keys::MEDIA_ROLE => "Communication",
@@ -170,6 +188,10 @@ fn run_pipewire_capture_loop(
         *pw::keys::NODE_NAME => "inkwisp-capture",
         *pw::keys::NODE_LATENCY => "320/16000",
     };
+    if !node.is_empty() {
+        props.insert("target.object", node);
+        props.insert("node.dont-fallback", "true");
+    }
 
     let stream = match StreamBox::new(&core, "inkwisp-capture", props) {
         Ok(s) => s,
