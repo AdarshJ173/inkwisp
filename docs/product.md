@@ -1,5 +1,10 @@
 # Inkwisp Product and Architecture Specification
 
+> This is the original GNOME-only design brief, preserved for context.
+> The [current product](../README.md) also has a standalone window, shared
+> spellings, a private model comparison and clipboard-only support outside
+> GNOME. See [architecture](architecture.md) for the implemented boundaries.
+
 This document specifies the product scope, UX flow, architectural contracts, privacy boundaries, and delivery milestones for **Inkwisp** (`inkwisp`), a clean-room, offline native bottom-dock speech-to-text application for Linux targeting **GNOME Wayland 51.2**.
 
 All specifications below represent **design goals and clean-room contracts** grounded in the primary research in `docs/research.md`. Runtime performance, hardware-specific Copilot key behavior, and per-application paste compatibility remain unverified until validated on target hardware by dedicated integration and benchmark suites.
