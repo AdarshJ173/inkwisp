@@ -54,6 +54,22 @@ function test(name, fn) {
 
 print('=== Inkwisp Dock Unit Tests ===');
 
+test('hover hints disclose only state and elapsed time, never the target or raw detail', () => {
+    const s = new DockState({nowMs: 0, reducedMotion: true});
+    s.setHovered(true);
+    assert(!s.getIndicatorLabel(0), 'no hint while idle is hidden');
+    s.setState('listening', 1500, {targetApp: 'private', detail: 'secret'});
+    assert(s.getIndicatorLabel(65000).includes('01:03'), 'elapsed clock');
+    assert(!s.getIndicatorLabel(65000).includes('private'), 'no target app');
+    assert(!s.getIndicatorLabel(65000, 'off'), 'bars only');
+    s.setHovered(false);
+    assert(!s.getIndicatorLabel(65000), 'hidden on pointer leave');
+    s.setHandsFree(true);
+    assert(s.getIndicatorLabel(65000, 'always') === 'Hands-free  01:03', 'hands-free clock');
+    s.setState('error', 65000, {detail: 'secret'});
+    assert(s.getIndicatorLabel(65000, 'off') === 'Dictation error', 'safe fallback');
+});
+
 test('state normalization covers all daemon aliases', () => {
     assert(normalizeVisualState('idle') === 'idle', 'idle');
     assert(normalizeVisualState('cancelled') === 'idle', 'cancelled -> idle');

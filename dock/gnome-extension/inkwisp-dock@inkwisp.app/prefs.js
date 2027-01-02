@@ -52,6 +52,7 @@ const ALL_SCHEMA_KEYS = Object.freeze([
     'copilot-key-enabled',
     'toggle-shortcut',
     'idle-visibility',
+    'indicator-detail',
     'motion-mode',
     'monitor-mode',
     'delivery-mode',
@@ -813,6 +814,14 @@ export default class InkwispPreferences extends ExtensionPreferences {
         });
         _bindStringComboRow(settings, 'idle-visibility', idleRow, IDLE_VISIBILITY_OPTIONS, cleanups);
         dockGroup.add(idleRow);
+
+        const detailRow = new Adw.ComboRow({title: 'Recording time and hints'});
+        _bindStringComboRow(settings, 'indicator-detail', detailRow, [
+            {value: 'hover', label: 'On hover'},
+            {value: 'always', label: 'While active'},
+            {value: 'off', label: 'Bars only'},
+        ], cleanups);
+        dockGroup.add(detailRow);
 
         const motionRow = new Adw.ComboRow({
             title: 'Motion',

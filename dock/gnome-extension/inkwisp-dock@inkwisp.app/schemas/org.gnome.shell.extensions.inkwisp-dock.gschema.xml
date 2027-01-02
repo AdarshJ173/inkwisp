@@ -24,6 +24,17 @@
       <description>Hide the dock completely until active ('hidden', default) or show a subtle resting bottom OLED notch when idle ('subtle').</description>
     </key>
 
+    <key name="indicator-detail" type="s">
+      <choices>
+        <choice value="hover"/>
+        <choice value="always"/>
+        <choice value="off"/>
+      </choices>
+      <default>'hover'</default>
+      <summary>Show recording time and controls</summary>
+      <description>Show a non-interactive label on hover, throughout dictation, or not at all. Errors remain visible. Never includes transcript text.</description>
+    </key>
+
     <key name="motion-mode" type="s">
       <choices>
         <choice value="system"/>

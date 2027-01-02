@@ -556,6 +556,28 @@ export class DockState {
         return resolveErrorFeedback(this.detail).label;
     }
 
+    // Only disclose state and elapsed time. The app name, debug detail and
+    // transcript are never eligible for the visible hint.
+    getIndicatorLabel(nowMs, mode = 'hover') {
+        if (!this.shouldBeVisible()) return '';
+        if (this.state === 'error') return this.getErrorLabel();
+        if (mode === 'off' || (!this.hovered && mode !== 'always')) return '';
+        switch (this.state) {
+        case 'listening': {
+            const secs = Math.max(0, Math.floor((nowMs - this.stateStartMs) / 1000));
+            const stamp = String(Math.floor(secs / 60)).padStart(2, '0') + ':' +
+                String(secs % 60).padStart(2, '0');
+            const name = this.handsFree ? 'Hands-free' : 'Listening';
+            return name + '  ' + stamp + (this.hovered ? '   ·   Click to finish   ·   Esc to cancel' : '');
+        }
+        case 'transcribing': return this.hovered ? 'Transcribing   ·   Right-click to cancel' : 'Transcribing';
+        case 'pasted': return 'Pasted';
+        case 'copied': return 'Copied to clipboard';
+        case 'idle': return this.hovered ? 'Click to dictate' : '';
+        default: return '';
+        }
+    }
+
     /**
      * Screen-reader accessible name (strictly non-visual; zero canvas text).
      */

@@ -145,17 +145,18 @@ export default class InkwispDockExtension extends Extension {
         });
         this._hitEnterId = this._hitActor.connect('enter-event', () => {
             this._state.setHovered(true);
+            this._syncErrorPill();
             return Clutter.EVENT_PROPAGATE;
         });
         this._hitLeaveId = this._hitActor.connect('leave-event', () => {
             this._state.setHovered(false);
+            this._syncErrorPill();
             return Clutter.EVENT_PROPAGATE;
         });
 
         this._addTopChrome(this._hitActor);
 
-        // 2b. Transient compact non-reactive error pill shown strictly on `state === 'error'`
-        // (never relies on GNOME notification banners)
+        // 2b. Non-reactive hover hint or allowlisted error; never takes focus.
         this._errorLabel = new St.Label({
             style_class: 'inkwisp-dock-error-pill',
             reactive: false,
@@ -215,6 +216,7 @@ export default class InkwispDockExtension extends Extension {
             onHandsFreeChanged: active => {
                 this._state?.setHandsFree(Boolean(active));
                 this._updateAccessibleLabel();
+                this._syncErrorPill();
             },
         });
         this._copilotController.enable();
@@ -361,6 +363,7 @@ export default class InkwispDockExtension extends Extension {
         };
 
         bind(KEYBINDING_NAME, () => this._syncKeybinding());
+        bind('indicator-detail', () => this._syncErrorPill());
         bind('idle-visibility', () => {
             this._state.setIdleVisibility(this._settings.get_string('idle-visibility'));
             this._syncAllVisuals();
@@ -620,8 +623,8 @@ export default class InkwispDockExtension extends Extension {
             const h = Math.max(minH, Math.min(CANVAS_HEIGHT - 2, Math.round(heights[i] || minH)));
             const x = Math.round(BAR_X_CENTERS[i] - BAR_ACTOR_WIDTH * 0.5);
             const y = Math.round(cy - h * 0.5);
-            bar.set_position(x, y);
-            bar.set_size(BAR_ACTOR_WIDTH, h);
+            if (bar.x !== x || bar.y !== y) bar.set_position(x, y);
+            if (bar.height !== h) bar.set_size(BAR_ACTOR_WIDTH, h);
             if (bar.opacity !== 255)
                 bar.opacity = 255;
             if (!bar.visible)
@@ -652,6 +655,7 @@ export default class InkwispDockExtension extends Extension {
                 this._syncContentMode();
                 this._syncBarWidgets();
                 this._syncHitActor();
+                this._syncErrorPill(); // once per second even with motion reduced
                 this._syncUnredirect();
                 return GLib.SOURCE_CONTINUE;
             }
@@ -711,7 +715,8 @@ export default class InkwispDockExtension extends Extension {
         if (!this._errorLabel || !this._state)
             return;
 
-        const label = (this._bridge?.isScreenLocked?.()) ? '' : this._state.getErrorLabel();
+        const label = (this._bridge?.isScreenLocked?.()) ? '' :
+            this._state.getIndicatorLabel(this._nowMs(), this._settings.get_string('indicator-detail'));
         if (!label) {
             if (this._errorLabel.visible)
                 this._errorLabel.hide();
@@ -719,6 +724,9 @@ export default class InkwispDockExtension extends Extension {
             return;
         }
 
+        const style = this._state.state === 'error' ? 'inkwisp-dock-error-pill' : 'inkwisp-dock-time-pill';
+        if (this._errorLabel.style_class !== style)
+            this._errorLabel.style_class = style;
         if (this._errorLabel.text !== label)
             this._errorLabel.text = label;
 
@@ -754,6 +762,7 @@ export default class InkwispDockExtension extends Extension {
         this._lastHitRectKey = key;
 
         if (rect.width <= 0 || rect.height <= 0) {
+            this._state.setHovered(false);
             this._hitActor.hide();
             this._hitActor.set_size(0, 0);
             return;
@@ -825,8 +834,7 @@ export default class InkwispDockExtension extends Extension {
         const now = this._nowMs();
         this._state.setAudioFrame(msg, now);
         if (this._state.state === 'listening' && !this._state.reducedMotion) {
-            this._state.step(now);
-            this._syncBarWidgets();
+            // Coalesce 40+ Hz telemetry onto the existing 30 Hz display clock.
             this._ensureAnimationRunning();
         }
     }

@@ -48,6 +48,16 @@
 }
 
 /* Compact low-key dark error feedback pill shown strictly on `state === 'error'` */
+.inkwisp-dock-time-pill {
+    background-color: rgba(12, 18, 38, 0.97);
+    color: #e4ebff;
+    border: 1px solid rgba(171, 191, 255, 0.28);
+    border-radius: 16px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+}
+
 .inkwisp-dock-error-pill {
     background-color: rgba(0, 0, 0, 0.94);
     color: rgba(255, 232, 230, 0.96);

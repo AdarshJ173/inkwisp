@@ -663,7 +663,7 @@ def run_regression(
 
         session.start_gnome_shell(enabled_extensions=[EXTENSION_UUID, shot_uuid, zprobe_uuid])
 
-        # Verify GNOME Shell loaded extension Version 2 (ACTIVE)
+        # Verify GNOME Shell loaded this checkout, not a cached older extension.
         ext_info_res = session.run_cmd(
             ["gnome-extensions", "info", EXTENSION_UUID], timeout_s=5.0, check=True
         )
@@ -676,13 +676,14 @@ def run_regression(
             (ln.split(":", 1)[1].strip() for ln in ext_info_lines if ln.startswith("State:")),
             None,
         )
-        ext_v2_ok = loaded_version == "2" and loaded_state == "ACTIVE"
-        results["checks"]["extension_loaded_version_2"] = {
-            "pass": ext_v2_ok,
+        expected = str(json.loads((ext_dir / "metadata.json").read_text())["version"])
+        version_ok = loaded_version == expected and loaded_state == "ACTIVE"
+        results["checks"][f"extension_loaded_version_{expected}"] = {
+            "pass": version_ok,
             "loaded_version": loaded_version,
             "loaded_state": loaded_state,
         }
-        assert ext_v2_ok, f"Expected loaded Version 2 ACTIVE, got: {ext_info_res.stdout}"
+        assert version_ok, f"Expected loaded Version {expected} ACTIVE, got: {ext_info_res.stdout}"
 
         disp_info = session.set_monitor_scale(2.0, layout_mode=1)
         scale_ok = (
