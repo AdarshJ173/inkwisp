@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+base="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)}"
+export PATH="$base/usr/bin:$PATH"
+export XDG_DATA_DIRS="$base/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+if [ -n "${APPIMAGE:-}" ]; then export INKWISP_APPIMAGE="$APPIMAGE"; fi
+if [ "$#" -eq 0 ]; then set -- window; fi
+exec "$base/usr/bin/inkwisp" "$@"

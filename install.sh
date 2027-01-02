@@ -470,6 +470,9 @@ install_native_engine() {
 install_engine() {
   if [[ "$BACKEND" == "tinyasr" ]]; then
     log "TinyASR CPU worker is included in the Rust executable."
+    if [[ -n "${INKWISP_NATIVE_BINARY:-}" && ! -e "$NATIVE_BIN" ]]; then
+      install_native_engine
+    fi
   elif [[ "$BACKEND" == "native" ]]; then
     install_native_engine
   else

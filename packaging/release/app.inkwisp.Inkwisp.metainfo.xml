@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.inkwisp.Inkwisp</id>
+  <name>Inkwisp</name>
+  <summary>Dictate offline and choose a speech model for your computer</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.adarshj173"><name>Inkwisp contributors</name></developer>
+  <launchable type="desktop-id">app.inkwisp.Inkwisp.desktop</launchable>
+  <description>
+    <p>Speak into a microphone and copy the text to your clipboard. Choose a local
+    language pack on first use. Recognition runs on your computer without an
+    account or an internet connection after the download.</p>
+    <p>Compare two recognizers on the same sentence, teach both the spelling of
+    a name and check the microphone without keeping a recording history.</p>
+  </description>
+  <url type="homepage">https://adarshj173.github.io/inkwisp/</url>
+  <url type="bugtracker">https://github.com/AdarshJ173/inkwisp/issues</url>
+  <url type="vcs-browser">https://github.com/AdarshJ173/inkwisp</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/AdarshJ173/inkwisp/main/assets/previews/window-dictation.png</image>
+      <caption>Dictation and audio controls</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/AdarshJ173/inkwisp/main/assets/previews/window-models.png</image>
+      <caption>Language packs and model scores</caption>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.1.0" date="2027-01-02"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

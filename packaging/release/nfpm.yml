@@ -1,0 +1,58 @@
+name: inkwisp
+arch: ${PACKAGE_ARCH}
+platform: linux
+version: ${PACKAGE_VERSION}
+release: "1"
+section: sound
+priority: optional
+maintainer: Inkwisp contributors <AdarshJ173@users.noreply.github.com>
+homepage: https://adarshj173.github.io/inkwisp/
+description: |
+  Offline dictation for Linux with a GTK desktop window.
+  Run TinyASR on the CPU or Cohere Nano with the native CPU/Vulkan worker.
+  Language packs are downloaded separately on first use.
+license: MIT
+contents:
+  - src: ${PACKAGE_ROOT}/usr/
+    dst: /usr
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+      - libstdc++6 (>= 13.2)
+      - libssl3t64 | libssl3
+      - libvulkan1
+      - libpipewire-0.3-0t64 | libpipewire-0.3-0
+      - pipewire
+      - gjs
+      - gir1.2-gtk-4.0 (>= 4.10)
+      - gir1.2-adw-1 (>= 1.5)
+      - wl-clipboard
+      - xclip
+    recommends:
+      - wireplumber
+  rpm:
+    depends:
+      - glibc >= 2.39
+      - gjs
+      - gtk4 >= 4.10
+      - libadwaita >= 1.5
+      - pipewire
+      - libvulkan.so.1()(64bit)
+      - libcrypto.so.3()(64bit)
+      - libstdc++.so.6()(64bit)
+      - libstdc++.so.6(GLIBCXX_3.4.32)(64bit)
+      - wl-clipboard
+      - xclip
+  archlinux:
+    depends:
+      - glibc>=2.39
+      - libstdc++.so=6-64
+      - libcrypto.so=3-64
+      - vulkan-icd-loader
+      - pipewire
+      - gjs
+      - gtk4>=4.10
+      - libadwaita>=1.5
+      - wl-clipboard
+      - xclip
