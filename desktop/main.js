@@ -74,6 +74,16 @@ class Desktop {
             this.split.collapsed = false; this.split.show_sidebar = true;
             this.toggle.visible = false; bar.show_start_title_buttons = false;
         });
+        const narrow = new Adw.Breakpoint({condition: Adw.BreakpointCondition.parse('max-width: 878px')});
+        const adapt = small => {
+            this.narrowModels = small;
+            this.pages.get(1)?.adapt(small);
+        };
+        narrow.connect('apply', () => adapt(true));
+        narrow.connect('unapply', () => adapt(false));
+        bp.connect('apply', () => adapt(true));
+        bp.connect('unapply', () => adapt(false));
+        this.win.add_breakpoint(narrow);
         this.win.add_breakpoint(bp);
         this.overlay = new Adw.ToastOverlay({child: this.split});
         this.win.content = this.overlay;

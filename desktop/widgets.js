@@ -98,7 +98,7 @@ export function packName(pack) {
         const base = [...new Set(pack.languages.map(l => l.split('-')[0]))];
         return base.map(language).join(', ');
     }
-    return 'Cohere Nano · ' + pack.quantization.toUpperCase().replaceAll('_', ' ');
+    return 'Cohere Nano · ' + pack.quantization.toUpperCase();
 }
 export const family = p => ({native: 'Cohere · GGUF', onnx: 'Cohere · ONNX', tinyasr: 'Telegram · TinyASR'})[p.backend];
 export const mib = bytes => (bytes / 1048576).toFixed(1) + ' MiB';

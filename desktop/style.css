@@ -23,3 +23,11 @@
 .hero button:focus-visible { outline-color: #b4cbff; }
 .check-result { padding: 16px 18px; }
 .result-text { font-size: 1.12em; }
+.model-row { padding: 11px 14px; }
+.model-name { font-weight: 580; }
+.digits { font-feature-settings: "tnum"; }
+.gauge-pair { padding: 6px 10px 8px; border-radius: 9px; }
+.meter trough, .meter progress { min-height: 4px; border-radius: 3px; min-width: 0; }
+.meter trough { background: alpha(currentColor, .12); }
+.accuracy progress { background: #35b38d; }
+.speed progress { background: #8199fa; }
