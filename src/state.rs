@@ -75,6 +75,7 @@ pub struct Coordinator {
     engine_ready: bool,
     sessions_completed: u64,
     last_session: Option<LastSessionSummary>,
+    last_delivery_ms: Option<u64>,
     cancelled_sessions: VecDeque<u64>,
     debounce: Duration,
     auto_idle_ms: u64,
@@ -97,6 +98,7 @@ impl Coordinator {
             engine_ready: false,
             sessions_completed: 0,
             last_session: None,
+            last_delivery_ms: None,
             cancelled_sessions: VecDeque::with_capacity(MAX_REMEMBERED_CANCELLED),
             debounce: Duration::from_millis(config.delivery.debounce_ms),
             auto_idle_ms: config.delivery.auto_idle_ms,
@@ -154,6 +156,10 @@ impl Coordinator {
 
     pub fn last_session(&self) -> Option<LastSessionSummary> {
         self.last_session.clone()
+    }
+
+    pub fn last_delivery_ms(&self) -> Option<u64> {
+        self.last_delivery_ms
     }
 
     pub fn is_screen_locked(&self) -> bool {
@@ -355,6 +361,7 @@ impl Coordinator {
         let (target_app, is_terminal) = self.target_info(config);
 
         self.mark_cancelled(sid);
+        self.last_delivery_ms = None;
         self.last_session = Some(LastSessionSummary {
             session_id: sid,
             outcome: LastSessionOutcome::from_state_and_detail(
@@ -578,6 +585,8 @@ impl Coordinator {
             self.mark_cancelled(session_id);
         }
         if final_state != DockState::Idle {
+            self.last_delivery_ms = matches!(final_state, DockState::Pasted | DockState::Copied)
+                .then_some(elapsed_ms.saturating_sub(recording_ms));
             self.last_session = Some(LastSessionSummary {
                 session_id,
                 outcome: LastSessionOutcome::from_state_and_detail(
@@ -887,6 +896,21 @@ mod tests {
                 paste_chord: PasteChord::CtrlV,
             }
         );
+    }
+
+    #[test]
+    fn receipt_counts_stop_to_ack_only_and_clears_on_cancel() {
+        let cfg = Config::default();
+        let mut c = Coordinator::new(&cfg);
+        let t = Instant::now();
+        c.handle_start(t, None, &cfg);
+        c.handle_stop(t + Duration::from_millis(2000), None, &cfg);
+        c.handle_outcome(t + Duration::from_millis(2041), 1, DockState::Copied, None, &cfg);
+        c.handle_auto_idle(1);
+        assert_eq!(c.last_delivery_ms(), Some(41));
+        c.handle_start(t + Duration::from_secs(3), None, &cfg);
+        c.handle_cancel(t + Duration::from_secs(4), None, "user_cancel", &cfg);
+        assert_eq!(c.last_delivery_ms(), None);
     }
 
     #[test]

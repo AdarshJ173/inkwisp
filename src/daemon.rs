@@ -7,12 +7,12 @@
 //! - Concurrent 40 Hz FFT spectrum + pause-aware incremental long-speech chunking
 //! - Persistent warm `EngineManager` child process (`stdin`/`stdout` raw `s16le` framing)
 //! - Read-only `org.gnome.ScreenSaver` defense-in-depth lock guard
-//! - Trusted dock delivery (`Deliver` / `DeliveryAck`) and `wl-copy` copy-only fallback
+//! - Trusted dock delivery (`Deliver` / `DeliveryAck`) and session-specific clipboard fallback
 //! - Native `sd_notify` (`Type=notify`) and graceful `SIGTERM`/`SIGINT`/`SIGHUP` handling
 
 use crate::audio::{AudioCaptureBackend, CaptureGuard, PipeWireCaptureBackend};
 use crate::config::{Config, DEFAULT_SHORTCUT};
-use crate::delivery::copy_via_wl_copy;
+use crate::delivery::copy_to_clipboard;
 use crate::dsp::{
     classify_pcm16, read_wav_to_16k_mono_i16, AudioClassification, SpectrumAnalyzer,
     SpeechChunker,
@@ -666,7 +666,7 @@ impl DaemonRuntime {
     }
 
     async fn build_status_snapshot(&self) -> DaemonStatusSnapshot {
-        let (state, session_id, engine_ready, dock_connected, sessions_completed, last_session) = {
+        let (state, session_id, engine_ready, dock_connected, sessions_completed, last_session, last_delivery_ms) = {
             let c = self.coordinator.lock().await;
             (
                 c.state(),
@@ -675,6 +675,7 @@ impl DaemonRuntime {
                 c.dock_connected(),
                 c.sessions_completed(),
                 c.last_session(),
+                c.last_delivery_ms(),
             )
         };
         let eng_info = self.engine.info().await;
@@ -700,6 +701,7 @@ impl DaemonRuntime {
             engine_rss_kb: self.engine.engine_rss_kb().await,
             sessions_completed,
             last_session,
+            last_delivery_ms,
         }
     }
 
@@ -1165,9 +1167,13 @@ impl DaemonRuntime {
                 if !sent {
                     self.pending_deliveries.lock().await.remove(&session_id);
                     // Dock dropped mid-flight: safe unlocked copy-only fallback!
-                    match copy_via_wl_copy(&text).await {
-                        Ok(()) => (DockState::Copied, Some("dock_disconnected_fallback".into())),
-                        Err(_) => (DockState::Error, Some("delivery_failed".into())),
+                    if self.screensaver.is_locked_now().await {
+                        (DockState::Cancelled, Some("screen_locked".into()))
+                    } else {
+                        match copy_to_clipboard(&text).await {
+                            Ok(()) => (DockState::Copied, Some("dock_disconnected_fallback".into())),
+                            Err(_) => (DockState::Error, Some("delivery_failed".into())),
+                        }
                     }
                 } else {
                     let wait = Duration::from_millis(cfg.delivery.deliver_timeout_ms);
@@ -1195,10 +1201,10 @@ impl DaemonRuntime {
                 if self.screensaver.is_locked_now().await {
                     (DockState::Cancelled, Some("screen_locked".into()))
                 } else {
-                    match copy_via_wl_copy(&text).await {
+                    match copy_to_clipboard(&text).await {
                         Ok(()) => (DockState::Copied, Some("copied_only".into())),
                         Err(e) => {
-                            warn!(error = %e, "wl-copy fallback failed");
+                            warn!(error = %e, "clipboard fallback failed");
                             (DockState::Error, Some("clipboard_unavailable".into()))
                         }
                     }

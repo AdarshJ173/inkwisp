@@ -74,17 +74,18 @@ pub fn run_doctor(config: &Config, config_path: &Path, socket_override: Option<&
         }),
     }
 
-    // 4. Wayland clipboard fallback (`wl-copy`)
-    match find_in_path("wl-copy") {
+    // 4. Session-specific clipboard fallback.
+    let (helper, _) = crate::delivery::clipboard_helper();
+    match find_in_path(helper) {
         Some(p) => checks.push(DoctorCheck {
-            name: "wl_copy".into(),
+            name: "clipboard".into(),
             status: "ok",
             detail: format!("found {}", p.display()),
         }),
         None => checks.push(DoctorCheck {
-            name: "wl_copy".into(),
+            name: "clipboard".into(),
             status: "warn",
-            detail: "wl-copy not found on PATH (needed only outside GNOME dock)".into(),
+            detail: format!("{helper} not found (required without the GNOME extension)"),
         }),
     }
 

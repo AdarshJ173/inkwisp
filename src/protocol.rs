@@ -520,6 +520,9 @@ pub struct DaemonStatusSnapshot {
     pub sessions_completed: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_session: Option<LastSessionSummary>,
+    /// Stop received to delivery acknowledgement, not a GUI paint measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery_ms: Option<u64>,
 }
 
 /// Structured timing/accuracy report for `inkwisp transcribe-file --json`.

@@ -1,8 +1,8 @@
-//! Read-only GNOME ScreenSaver D-Bus lock guard (`org.gnome.ScreenSaver`).
+//! Read-only GNOME and freedesktop ScreenSaver D-Bus lock guard.
 //!
 //! Provides defense-in-depth screen lock detection alongside the GNOME Shell
 //! extension's focus snapshots. Gracefully degrades to unlocked when running
-//! headless or outside GNOME.
+//! headless or when no compatible lock service is exported.
 
 use futures_util::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +23,27 @@ trait GnomeScreenSaver {
 
     #[zbus(signal)]
     fn active_changed(&self, active: bool) -> zbus::Result<()>;
+}
+
+async fn saver(conn: &Connection) -> Option<(GnomeScreenSaverProxy<'_>, bool)> {
+    if let Ok(proxy) = GnomeScreenSaverProxy::new(conn).await {
+        if let Ok(state) = proxy.get_active().await {
+            return Some((proxy, state));
+        }
+    }
+    for path in ["/ScreenSaver", "/org/freedesktop/ScreenSaver"] {
+        let proxy = GnomeScreenSaverProxy::builder(conn)
+            .destination("org.freedesktop.ScreenSaver")
+            .path(path)
+            .interface("org.freedesktop.ScreenSaver")
+            .build()
+            .await
+            .ok()?;
+        if let Ok(state) = proxy.get_active().await {
+            return Some((proxy, state));
+        }
+    }
+    None
 }
 
 #[derive(Clone, Default)]
@@ -48,8 +69,8 @@ impl ScreenLockGuard {
         }
         let query = async {
             let conn = Connection::session().await.ok()?;
-            let proxy = GnomeScreenSaverProxy::new(&conn).await.ok()?;
-            proxy.get_active().await.ok()
+            let (_, locked) = saver(&conn).await?;
+            Some(locked)
         };
         match time::timeout(Duration::from_millis(250), query).await {
             Ok(Some(locked)) => {
@@ -70,16 +91,14 @@ impl ScreenLockGuard {
                 debug!("session D-Bus unavailable; ScreenSaver watcher disabled");
                 return;
             };
-            let Ok(proxy) = GnomeScreenSaverProxy::new(&conn).await else {
-                debug!("org.gnome.ScreenSaver unavailable; watcher disabled");
+            let Some((proxy, initial)) = saver(&conn).await else {
+                debug!("no supported lock service; watcher disabled");
                 return;
             };
 
-            if let Ok(initial) = proxy.get_active().await {
-                available.store(true, Ordering::Release);
-                cached.store(initial, Ordering::Release);
-                let _ = lock_tx.send(initial).await;
-            }
+            available.store(true, Ordering::Release);
+            cached.store(initial, Ordering::Release);
+            let _ = lock_tx.send(initial).await;
 
             let Ok(mut stream) = proxy.receive_active_changed().await else {
                 debug!("could not subscribe to ScreenSaver ActiveChanged");
