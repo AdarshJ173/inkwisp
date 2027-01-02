@@ -17,7 +17,13 @@ weights. Inkwisp is not affiliated with Telegram or Cohere.
   [onnx-asr](https://github.com/istupakov/onnx-asr) and
   [ONNX Runtime](https://github.com/microsoft/onnxruntime) are MIT licensed.
 - GTK, libadwaita, GJS, PipeWire and desktop integration utilities are provided
-  by the distribution. They retain their respective upstream licenses.
+  by the distribution or Flatpak runtime. They retain their upstream licenses.
+- The AppImage contains the [Type 2 runtime](https://github.com/AppImage/type2-runtime)
+  with its license and library notices. The Flatpak includes standalone
+  [wl-copy](https://deb.debian.org/debian/pool/main/w/wl-clipboard/) and
+  [xsel](https://deb.debian.org/debian/pool/main/x/xsel/) executables. Their
+  copyright notices and license texts are in `/app/share/licenses`; the exact
+  Debian sources and packaging files are in `/app/share/inkwisp/clipboard-source`.
 
 ## Models and data
 
@@ -36,4 +42,7 @@ under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and the
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 The Voice check screenshot contains the transcript of LibriSpeech test-clean
 utterance 6930-75918-0000, from Vassil Panayotov, Guoguo Chen, Daniel Povey
-and Sanjeev Khudanpur's corpus. No user recordings are distributed.
+and Sanjeev Khudanpur's corpus. The website plays an MP3 conversion of the
+same recording with an animated transcription. No user recordings are
+distributed. Newsreader and DM Sans are distributed under the SIL Open Font
+License, with copies included alongside the website fonts.

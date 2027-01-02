@@ -1,8 +1,75 @@
 # Installing, Updating, and Removing Inkwisp
 
-Inkwisp installs strictly per-user with no `sudo`, no system-wide modifications, and no interference with existing desktop shortcuts, user services, autostart entries, or other GNOME Shell extensions.
+## Install a release
 
-## Prerequisites
+Pick one [download](https://adarshj173.github.io/inkwisp/#download) or use the
+[GitHub release](https://github.com/AdarshJ173/inkwisp/releases/latest).
+`uname -m` gives your architecture: `x86_64` is also called `amd64`, and
+`aarch64` is also called `arm64`. Use one installation method at a time.
+The examples below assume an x86-64 computer and a terminal in the download
+directory. For ARM, use the corresponding file and directory names.
+
+| System | Install 0.1.0 |
+| --- | --- |
+| Flatpak | `flatpak install --user ./Inkwisp-0.1.0-x86_64.flatpak` |
+| Ubuntu 24.04+, Debian 13+, Mint 22+ | `sudo apt install ./inkwisp_0.1.0-1_amd64.deb` |
+| Fedora | `sudo dnf install ./inkwisp-0.1.0-1.x86_64.rpm` |
+| openSUSE Tumbleweed | `sudo zypper install ./inkwisp-0.1.0-1.x86_64.rpm` |
+| Arch, CachyOS, EndeavourOS | `sudo pacman -U ./inkwisp-0.1.0-1-x86_64.pkg.tar.zst` |
+| AppImage | `chmod +x Inkwisp-0.1.0-x86_64.AppImage` then `./Inkwisp-0.1.0-x86_64.AppImage` |
+| Per-user archive | `tar -xzf inkwisp-0.1.0-linux-x86_64.tar.gz` then `./inkwisp-0.1.0-linux-x86_64/install.sh` |
+
+The packages are not signed. Download `SHA256SUMS` from the same release,
+place it next to the file and run `sha256sum -c SHA256SUMS --ignore-missing`
+before installing. Look for your filename followed by `OK`. Checksums detect
+corruption, not a compromised publisher. Do not turn off repository signature
+checks. If local packages are blocked, use a permitted format instead.
+
+Open **Inkwisp** from the launcher or run `inkwisp window` (Flatpak:
+`flatpak run app.inkwisp.Inkwisp`). In **Models**, download a pack and
+select **Use model**. The small English, Russian and Ukrainian TinyASR pack
+works on CPU. Use **Dictation** to start the service if needed, then click
+the microphone to start and finish. Paste from the clipboard with Ctrl+V.
+The per-user installer downloads that first pack unless given
+`--skip-model-download`. Other packages never install models as root.
+
+- **Flatpak** brings its own GNOME 50 runtime from Flathub if needed. It
+  uses the host PipeWire socket, Wayland or X11, graphics drivers, network
+  for model downloads, and desktop lock notifications. It has a separate
+  model cache and settings, not home-directory or host command access.
+  It supports clipboard delivery, not the host GNOME extension. The app
+  bundle is a direct download, not a Flathub listing.
+- **Native packages** target recent glibc 2.39+ systems, GJS, GTK 4.10+,
+  libadwaita 1.5+ and PipeWire. They install a desktop launcher and a
+  systemd user unit, but never enable services on behalf of other users.
+  After choosing a model, run `systemctl --user enable --now inkwisp.service`
+  for login startup. On GNOME Shell 48 through 51 enable **Inkwisp Dock**
+  in Extensions for shortcuts and focus-checked paste. A new login may
+  be necessary before the extension is listed.
+- **AppImage and the per-user archive** need the same host libraries, plus
+  wl-clipboard on Wayland or xclip on X11, a Vulkan loader, OpenSSL 3 and
+  libstdc++ 13.2+. The archive installer needs Bash, GLib tools and Python
+  3.11+. The AppImage is not a complete GTK runtime. If FUSE is unavailable,
+  try `./Inkwisp-0.1.0-x86_64.AppImage --appimage-extract-and-run`.
+- **Models**: prebuilt releases include TinyASR and native CPU/Vulkan
+  recognition. CUDA and ONNX require the source options below. Model
+  downloads are separate and subject to their own [terms](../THIRD_PARTY.md).
+- **Other systems**: use the Flatpak where supported, or build from source
+  with your distribution's toolchain. Not every compositor, distro or
+  CPU has been tested. There are no 32-bit binaries.
+
+To update, install the newer release using the same method. To remove a
+system package use your package manager. For Flatpak use
+`flatpak uninstall --user app.inkwisp.Inkwisp`; for the AppImage remove
+the file after stopping the app. Only use the project uninstaller for an
+archive or a source installation.
+
+## Build from source
+
+The source installer below runs as your normal user and does not use
+`sudo`. Unlike a native package, it only changes your own profile.
+
+### Prerequisites
 
 - Linux with PipeWire. GNOME Shell on Wayland adds the native indicator, shortcut and focus-checked paste. Without it the window and CLI can copy using `wl-copy` on Wayland or `xclip`/`xsel` on X11.
 - Non-root user account.
@@ -13,7 +80,7 @@ Inkwisp installs strictly per-user with no `sudo`, no system-wide modifications,
   - ONNX backend: `python3` (3.11–3.13) or `uv`.
 - Allow space for build caches in addition to the models. The default TinyASR pack with shared detector is 33.7 MiB. Native Q4 is 319.2 MiB, native Q8 is 503.3 MiB. ONNX adds a separate Python environment.
 
-## Quick Install (Fish and Bash)
+### Quick install (fish and Bash)
 
 Run the same single command from either `fish` or `bash`.
 
