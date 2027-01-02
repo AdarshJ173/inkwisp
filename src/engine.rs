@@ -199,9 +199,12 @@ impl EngineManager {
         );
 
         let mut cmd = Command::new(&bin);
-        cmd.arg("serve")
-            .arg("--stdio")
-            .arg("--device")
+        if cfg.engine.backend == "tinyasr" {
+            cmd.arg("tinyasr-worker").arg("--beam").arg(cfg.engine.tiny_beam.to_string());
+        } else {
+            cmd.arg("serve").arg("--stdio");
+        }
+        cmd.arg("--device")
             .arg(&cfg.engine.device)
             .arg("--quantization")
             .arg(&cfg.engine.quantization)

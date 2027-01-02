@@ -599,6 +599,9 @@ impl DaemonRuntime {
                 || old.engine.quantization != new_cfg.engine.quantization
                 || old.engine.threads != new_cfg.engine.threads
                 || old.engine.models_dir != new_cfg.engine.models_dir
+                || (new_cfg.engine.backend == "tinyasr"
+                    && (old.engine.language != new_cfg.engine.language
+                        || old.engine.tiny_beam != new_cfg.engine.tiny_beam))
         };
         self.coordinator.lock().await.reload_timing(&new_cfg);
         self.engine.update_config(new_cfg.clone()).await;

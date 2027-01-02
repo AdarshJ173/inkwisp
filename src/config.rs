@@ -49,8 +49,10 @@ impl Default for Config {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
-    /// Worker backend selection: "onnx" (default), "native", or "auto".
+    /// Worker backend selection: "onnx" (default), "native", "tinyasr", or "auto".
     pub backend: String,
+    /// TinyASR full-context beam width. 1 is greedy; 4 is the upstream default.
+    pub tiny_beam: usize,
     /// Explicit override command/binary for the ASR worker.
     pub command: Option<String>,
     /// Execution device: "cpu", "cuda", "hybrid", "vulkan", "vulkan:dgpu", "vulkan:igpu", "auto", etc.
@@ -79,6 +81,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             backend: "onnx".to_string(),
+            tiny_beam: 4,
             command: None,
             device: "cpu".to_string(),
             quantization: "int8".to_string(),
@@ -365,6 +368,12 @@ impl Config {
         quantization: Option<String>,
     ) {
         if let Some(b) = backend {
+            if b == "tinyasr" {
+                self.engine.device = "cpu".into();
+                self.engine.quantization = "int4".into();
+                self.engine.mode = "clean".into();
+                self.engine.command = None;
+            }
             self.engine.backend = b;
         }
         if let Some(p) = engine_bin {
@@ -409,6 +418,11 @@ impl Config {
     /// Discover the ASR engine worker binary using explicit overrides first,
     /// then backend-specific XDG auto-discovery (`native`, `onnx`, or `auto`).
     pub fn resolve_engine_bin(&self) -> Option<PathBuf> {
+        // The TinyASR worker is an isolated process of this same binary, not
+        // a separately installed executable or a user-configured shell command.
+        if self.engine.backend == "tinyasr" {
+            return env::current_exe().ok();
+        }
         if let Some(ref cmd) = self.engine.command {
             if !cmd.trim().is_empty() {
                 return Some(PathBuf::from(cmd));

@@ -32,6 +32,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    #[command(hide = true)]
+    TinyasrWorker(inkwisp::tiny::Worker),
     /// Manage local speech packs. Only download makes a network request.
     Models {
         #[command(subcommand)]
@@ -39,7 +41,7 @@ enum Commands {
     },
     /// Run the persistent Inkwisp background runtime daemon
     Daemon {
-        /// Override ASR backend (onnx, native, or auto)
+        /// Override ASR backend (tinyasr, onnx, native, or auto)
         #[arg(long)]
         backend: Option<String>,
         /// Override ASR worker binary path
@@ -95,7 +97,7 @@ enum Commands {
         /// Run an isolated one-shot engine worker instead of connecting to the running daemon
         #[arg(long)]
         standalone: bool,
-        /// Override ASR backend (onnx, native, or auto; implies --standalone)
+        /// Override ASR backend (tinyasr, onnx, native, or auto; implies --standalone)
         #[arg(long)]
         backend: Option<String>,
         /// Override ASR worker binary path (implies --standalone)
@@ -117,6 +119,9 @@ enum Commands {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Commands::TinyasrWorker(opts) = cli.command {
+        return inkwisp::tiny::serve(opts);
+    }
 
     // Pure-std fast path for completions (zero config or async overhead).
     if let Commands::Completions { shell } = cli.command {
@@ -248,6 +253,9 @@ fn main() -> ExitCode {
                 || quantization.is_some();
             if standalone || has_worker_override {
                 config.apply_cli_engine_overrides(backend, engine_bin, device, quantization);
+                if let Some(lang) = &language {
+                    config.engine.language.clone_from(lang);
+                }
                 init_tracing();
                 let rt = match tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
@@ -320,7 +328,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Commands::Completions { .. } => unreachable!(),
+        Commands::TinyasrWorker(_) | Commands::Completions { .. } => unreachable!(),
     }
 }
 
