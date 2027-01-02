@@ -32,6 +32,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Compare installed models on the same short, local sample without pasting
+    Compare(inkwisp::compare::Compare),
     /// Read desktop settings or apply an allowlisted JSON patch from stdin
     Settings {
         #[arg(long)]
@@ -144,6 +146,20 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
+        Commands::Compare(run) => {
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|e| e.to_string()).and_then(|rt| rt.block_on(run.run(&config)));
+            match result {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Commands::Settings { apply } => {
             match inkwisp::settings::run(&config, &config_path, cli.socket.as_deref(), apply) {
                 Ok(snapshot) => {
