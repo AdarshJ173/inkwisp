@@ -1,0 +1,47 @@
+name: Linux checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['Cargo.*', 'src/**', 'tests/**', 'engine/models/**', 'native/manifest.json', 'desktop/**', 'dock/**', 'packaging/**', '*.sh', '.github/workflows/check.yml']
+  push:
+    branches: [main]
+    paths: ['Cargo.*', 'src/**', 'tests/**', 'engine/models/**', 'native/manifest.json', 'desktop/**', 'dock/**', '*.sh', '.github/workflows/check.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libclang-dev cmake pkg-config gjs gir1.2-gtk-4.0 gir1.2-adw-1 desktop-file-utils libglib2.0-bin fish
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - run: cargo test --locked
+      - name: Model library, indicator and shortcut state
+        run: |
+          cargo build --locked
+          gjs -m desktop/tests/ratings.mjs "$PWD/target/debug/inkwisp"
+          gjs -m dock/tests/test_unit.mjs
+          gjs -m dock/tests/test_copilot.mjs
+          python3 bench/profile_receipt.py
+          python3 -m unittest discover -s bench -p 'test_*.py'
