@@ -69,7 +69,7 @@ def aggregate(path, status):
     }
 
 
-def measure(binary, name, repeats, out):
+def measure(binary, name, repeats, out, native_worker=None):
     backend, quant, device = PROFILES[name]
     with tempfile.TemporaryDirectory(prefix="iw-profile-") as directory:
         base = Path(directory)
@@ -79,6 +79,8 @@ def measure(binary, name, repeats, out):
             settings += f'tiny_beam={int(name[-1])}\nthreads=4\n'
         elif backend == "onnx":
             settings += 'threads=6\n'
+        elif native_worker is not None:
+            settings += f'command={json.dumps(str(native_worker.resolve()))}\n'
         cfg.write_text(settings)
         env = {k: v for k, v in os.environ.items() if not k.startswith("INKWISP_") or k in
                {"INKWISP_MODELS_DIR", "INKWISP_BENCH_CORPUS_DIR"}}
@@ -119,12 +121,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profiles", nargs="+", choices=PROFILES)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/inkwisp")
+    parser.add_argument("--native-worker", type=Path, help="e.g. separate CUDA-enabled build")
     parser.add_argument("--out", type=Path, default=ROOT / "target/profile-runs")
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     for name in args.profiles:
-        data = measure(args.binary.resolve(), name, args.repeats, args.out)
+        data = measure(args.binary.resolve(), name, args.repeats, args.out, args.native_worker)
         print(name, json.dumps(data, separators=(",", ":")), flush=True)
         (args.out / f"{name}.summary.json").write_text(json.dumps(data, indent=2) + "\n")
 
