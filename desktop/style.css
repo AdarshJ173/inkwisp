@@ -21,3 +21,5 @@
 .hero button.flat:not(.record) { color: #fff; }
 .hero button.flat:not(.record):hover { background: alpha(white, .11); }
 .hero button:focus-visible { outline-color: #b4cbff; }
+.check-result { padding: 16px 18px; }
+.result-text { font-size: 1.12em; }

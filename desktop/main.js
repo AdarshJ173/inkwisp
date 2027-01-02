@@ -7,11 +7,13 @@ import * as api from './client.js';
 import {box, button, center, group, hint, icon, label, page, row, style, tool} from './widgets.js';
 import {Dictation} from './overview.js';
 import {models} from './models.js';
+import {voiceCheck} from './check.js';
 import {dictionary} from './dictionary.js';
 
 const routes = [
     ['Dictation', 'audio-input-microphone'],
     ['Models', 'drive-harddisk', models],
+    ['Voice check', 'audio-headphones', voiceCheck],
     ['Dictionary', 'insert-text', dictionary],
 ];
 
@@ -123,6 +125,10 @@ class Desktop {
     get active() { return this.data?.packs.find(p => p.active); }
     visit(index) {
         if (!this.overview || !routes[index]) return;
+        if (this.index === 2 && index !== 2) {
+            this.stopTest?.();
+            this.pages.delete(2); // let go of reference text and results on navigation
+        }
         this.index = index;
         this.sidebar.select_row(this.sidebar.get_row_at_index(index));
         this.heading.label = routes[index][0];
