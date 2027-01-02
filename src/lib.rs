@@ -13,3 +13,4 @@ pub mod screensaver;
 pub mod sd_notify;
 pub mod state;
 pub mod tiny;
+pub mod vocabulary;

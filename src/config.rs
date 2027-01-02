@@ -29,6 +29,7 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub words: crate::vocabulary::Vocabulary,
     pub engine: EngineConfig,
     pub audio: AudioConfig,
     pub delivery: DeliveryConfig,
@@ -38,6 +39,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            words: Default::default(),
             engine: EngineConfig::default(),
             audio: AudioConfig::default(),
             delivery: DeliveryConfig::default(),

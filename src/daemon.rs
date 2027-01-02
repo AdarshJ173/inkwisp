@@ -1082,7 +1082,7 @@ impl DaemonRuntime {
                 return;
             }
 
-            let sanitized = join_segments(&segments);
+            let sanitized = cfg.words.apply(join_segments(&segments));
             rt.finalize_delivery(session_id, sanitized, digital_silence)
                 .await;
         });
@@ -1266,7 +1266,7 @@ pub async fn transcribe_wav_pipeline(
             .join(" ");
         SensitiveText::new(joined)
     } else {
-        join_segments(&texts)
+        config.words.apply(join_segments(&texts))
     };
     let postprocess_ms = t_post.elapsed().as_secs_f64() * 1000.0;
     let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
