@@ -1,0 +1,23 @@
+.brand { font-weight: 790; font-size: 1.19em; letter-spacing: -0.3px; }
+.nav-item { padding: 9px 6px; font-weight: 530; }
+.service { margin: 16px 22px 24px; }
+.contents { padding: 16px 22px 30px; }
+.hero {
+    background: radial-gradient(ellipse at 51% 0%, #334275 0%, #192342 51%, #0c1226 100%);
+    color: #fbfcff; border-radius: 22px; padding: 17px 20px 27px;
+}
+.hero .title-1 { font-size: 1.75em; letter-spacing: -0.6px; }
+.hero .caption-heading { color: #d9e1ff; }
+.hero-hint { color: #c5cee9; }
+.private { background-color: alpha(white, .085); border-radius: 20px; padding: 5px 10px; }
+.record {
+    min-width: 70px; min-height: 70px; padding: 0; border-radius: 50%;
+    background: #f6f8ff; color: #202e5a;
+    box-shadow: 0 0 0 7px alpha(#afc0ff, .13), 0 3px 12px alpha(black, .14);
+}
+.record:hover { background: #dce5ff; }
+.record:active { background: #b6c9ff; }
+.listening .record { background: #ffdee0; color: #a11d35; }
+.hero button.flat:not(.record) { color: #fff; }
+.hero button.flat:not(.record):hover { background: alpha(white, .11); }
+.hero button:focus-visible { outline-color: #b4cbff; }
