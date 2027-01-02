@@ -1,0 +1,108 @@
+[
+  {
+    "run_id": "fbc3279_base",
+    "timing_regime": "warm_daemon_runtime",
+    "mode": "clean",
+    "repeats": 3,
+    "worker": {
+      "provider": "Vulkan (NVIDIA GeForce RTX 4050 Laptop GPU)",
+      "device": "vulkan:dgpu",
+      "quantization": "q4_k_m"
+    },
+    "word_edits": 54,
+    "ref_words": 2778,
+    "speech_wall": {
+      "n": 111,
+      "min": 25.23,
+      "p50": 51.94,
+      "mean": 84.14,
+      "p95": 279.86,
+      "max": 431.8
+    },
+    "long": [
+      {
+        "repeat": 0,
+        "id": "long_ls_01",
+        "preprocess_ms": 65.38260199999999
+      },
+      {
+        "repeat": 0,
+        "id": "long_ls_02",
+        "preprocess_ms": 34.214652
+      },
+      {
+        "repeat": 1,
+        "id": "long_ls_01",
+        "preprocess_ms": 45.565256999999995
+      },
+      {
+        "repeat": 1,
+        "id": "long_ls_02",
+        "preprocess_ms": 32.938305
+      },
+      {
+        "repeat": 2,
+        "id": "long_ls_01",
+        "preprocess_ms": 61.369532
+      },
+      {
+        "repeat": 2,
+        "id": "long_ls_02",
+        "preprocess_ms": 31.413083
+      }
+    ]
+  },
+  {
+    "run_id": "4f972c2_linear",
+    "timing_regime": "warm_daemon_runtime",
+    "mode": "clean",
+    "repeats": 3,
+    "worker": {
+      "provider": "Vulkan (NVIDIA GeForce RTX 4050 Laptop GPU)",
+      "device": "vulkan:dgpu",
+      "quantization": "q4_k_m"
+    },
+    "word_edits": 54,
+    "ref_words": 2778,
+    "speech_wall": {
+      "n": 111,
+      "min": 24.59,
+      "p50": 50.52,
+      "mean": 80.26,
+      "p95": 265.44,
+      "max": 391.99
+    },
+    "long": [
+      {
+        "repeat": 0,
+        "id": "long_ls_01",
+        "preprocess_ms": 7.948551999999999
+      },
+      {
+        "repeat": 0,
+        "id": "long_ls_02",
+        "preprocess_ms": 5.828339
+      },
+      {
+        "repeat": 1,
+        "id": "long_ls_01",
+        "preprocess_ms": 9.610516
+      },
+      {
+        "repeat": 1,
+        "id": "long_ls_02",
+        "preprocess_ms": 8.625074999999999
+      },
+      {
+        "repeat": 2,
+        "id": "long_ls_01",
+        "preprocess_ms": 9.754277
+      },
+      {
+        "repeat": 2,
+        "id": "long_ls_02",
+        "preprocess_ms": 8.310345
+      }
+    ]
+  }
+]
